@@ -17,6 +17,11 @@ jobs:
     name: Lint, typecheck, test, build
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
     steps:
       - uses: actions/checkout@v4
 
@@ -38,6 +43,9 @@ jobs:
         env:
           NODE_ENV: production
           WEB_ORIGIN: https://example.com
+          REDIS_URL: redis://localhost:6379
+          # The pool connects lazily: the health check does not need a database.
+          DATABASE_URL: postgres://smoke@localhost:5432/smoke
         run: |
           node apps/api/dist/main.js > api.log 2>&1 &
           for i in $(seq 1 20); do
