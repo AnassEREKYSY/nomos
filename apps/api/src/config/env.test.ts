@@ -31,6 +31,9 @@ describe("loadEnv", () => {
 
   it("requires WEB_ORIGIN in production", () => {
     expect(() => loadEnv({ NODE_ENV: "production" })).toThrow(/WEB_ORIGIN: is required in production/);
+    expect(() => loadEnv({ NODE_ENV: "production", WEB_ORIGIN: "https://nomos.app" })).toThrow(
+      /DATABASE_URL: is required in production.*REDIS_URL: is required in production/,
+    );
   });
 
   it.each([
