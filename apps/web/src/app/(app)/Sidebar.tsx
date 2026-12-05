@@ -3,7 +3,7 @@
 import type { CompanySummary } from "@nomos/shared";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { api } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
 import styles from "./Sidebar.module.css";
 
 const MAIN = [
@@ -35,7 +35,15 @@ export function Sidebar({ company }: { company: CompanySummary }) {
   const router = useRouter();
 
   async function signOut() {
-    await api("/auth/sign-out", { method: "POST" }).catch(() => undefined);
+    try {
+      await api("/auth/sign-out", { method: "POST" });
+    } catch (error) {
+      // A 401 means the session was already gone: signed out either way. Anything else must not pretend.
+      if (!(error instanceof ApiError && error.status === 401)) {
+        window.alert("We couldn't sign you out. Check your connection and try again.");
+        return;
+      }
+    }
     router.replace("/sign-in");
   }
 

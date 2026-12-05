@@ -1,6 +1,6 @@
 "use client";
 
-import { type CreateCompanyInput, sirenSchema, toMinorUnits } from "@nomos/shared";
+import { type CreateCompanyInput, sirenSchema } from "@nomos/shared";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { type FormEvent, useState } from "react";
@@ -8,6 +8,7 @@ import { Alert } from "@/components/Alert";
 import { Button } from "@/components/Button";
 import { Field } from "@/components/Field";
 import styles from "@/components/Onboarding.module.css";
+import { parseAmount } from "@/lib/amount";
 import { api, ApiError } from "@/lib/api";
 
 const INDIVIDUAL = new Set(["micro", "ei"]);
@@ -33,18 +34,6 @@ const EMPTY: Details = {
   postalCode: "",
   city: "",
 };
-
-/** "1 000,50" or "1000.5" → 100050 cents, without floats; undefined when empty or not an amount. */
-function toCents(value: string): number | undefined {
-  const normalised = value.replace(/[\s€]/g, "").replace(",", ".");
-  if (!normalised) return undefined;
-  try {
-    const cents = toMinorUnits(normalised);
-    return cents >= 0 ? cents : undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 export function CompanyDetails({ country, form }: { country: string; form: string }) {
   const router = useRouter();
@@ -86,8 +75,13 @@ export function CompanyDetails({ country, form }: { country: string; form: strin
     }
   }
 
+  const capital = parseAmount(details.shareCapital);
+  const capitalError =
+    isCompany && capital.kind === "invalid" ? "Enter an amount, for example 1 000 or 1 000,50" : undefined;
+
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (capitalError) return;
     setPending(true);
     setError(null);
     const body: CreateCompanyInput = {
@@ -96,14 +90,21 @@ export function CompanyDetails({ country, form }: { country: string; form: strin
       legalName: details.legalName,
       identifiers: { siren: details.siren, ...(isCompany ? { rcsCity: details.rcsCity } : {}) },
       vatNumber: details.vatNumber,
-      shareCapitalMinor: isCompany ? toCents(details.shareCapital) : undefined,
+      shareCapitalMinor: isCompany && capital.kind === "ok" ? capital.cents : undefined,
       addressLine1: details.addressLine1,
       postalCode: details.postalCode,
       city: details.city,
     };
     try {
-      await api("/companies", { method: "POST", body });
-      router.replace("/invoices");
+      const created = await api<{ id: string; missingFields: string[] }>("/companies", {
+        method: "POST",
+        body,
+      });
+      router.replace(
+        created.missingFields.length > 0
+          ? `/invoices?missing=${encodeURIComponent(created.missingFields.join(","))}`
+          : "/invoices",
+      );
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Something went wrong. Please try again.");
       setPending(false);
@@ -148,6 +149,7 @@ export function CompanyDetails({ country, form }: { country: string; form: strin
                 inputMode="decimal"
                 value={details.shareCapital}
                 onChange={set("shareCapital")}
+                error={capitalError}
               />
               <Field label="RCS city" value={details.rcsCity} onChange={set("rcsCity")} />
             </>
@@ -181,7 +183,7 @@ export function CompanyDetails({ country, form }: { country: string; form: strin
 
         <div className={styles.actions}>
           <span>Missing something? You can finish it later, before your first invoice.</span>
-          <Button type="submit" disabled={pending || !details.legalName.trim()}>
+          <Button type="submit" disabled={pending || !details.legalName.trim() || Boolean(capitalError)}>
             {pending ? "Saving…" : "Continue"}
           </Button>
         </div>
@@ -192,7 +194,15 @@ export function CompanyDetails({ country, form }: { country: string; form: strin
         <div className={styles.previewBox}>
           <div className={styles.sheet}>
             <span className={styles.sheetName}>{details.legalName || "Your company"}</span>
-            {isCompany && details.shareCapital ? <span>Capital of {details.shareCapital} €</span> : null}
+            {isCompany && capital.kind === "ok" ? (
+              <span>
+                Capital of{" "}
+                {(capital.cents / 100).toLocaleString("fr-FR", {
+                  minimumFractionDigits: capital.cents % 100 ? 2 : 0,
+                })}{" "}
+                €
+              </span>
+            ) : null}
             {isCompany && details.rcsCity && details.siren ? (
               <span>
                 RCS {details.rcsCity} {details.siren}

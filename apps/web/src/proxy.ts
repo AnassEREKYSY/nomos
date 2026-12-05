@@ -2,18 +2,27 @@ import { type NextRequest, NextResponse } from "next/server";
 import { buildCsp, newNonce } from "./lib/csp";
 
 const SESSION_COOKIE = "nomos_session";
-const PUBLIC_PATHS = ["/sign-in", "/sign-up"];
+const PUBLIC_PATHS = new Set(["/sign-in", "/sign-up"]);
+
+/** Read at runtime, so one built image works in every environment. */
+function apiOrigin(): string {
+  return process.env.API_INTERNAL_URL ?? "http://127.0.0.1:4000";
+}
 
 /**
- * Runs before every page: sets a fresh CSP nonce, and sends visitors without a session cookie to sign-in.
- * The cookie is only checked for presence here; the API decides whether it is valid.
+ * Runs before every request.
+ * - /api/*: forwarded to the API, so the browser only ever talks to this origin and the cookie stays first-party.
+ * - pages: a fresh CSP nonce, and visitors without a session cookie go to sign-in. The cookie is only checked
+ *   for presence here; the API decides whether it is valid.
  */
 export function proxy(request: NextRequest): NextResponse {
-  const { pathname } = request.nextUrl;
-  const hasSession = request.cookies.has(SESSION_COOKIE);
-  const isPublic = PUBLIC_PATHS.some((path) => pathname.startsWith(path));
+  const { pathname, search } = request.nextUrl;
 
-  if (!hasSession && !isPublic) {
+  if (pathname === "/api" || pathname.startsWith("/api/")) {
+    return NextResponse.rewrite(new URL(`${pathname}${search}`, apiOrigin()));
+  }
+
+  if (!request.cookies.has(SESSION_COOKIE) && !PUBLIC_PATHS.has(pathname)) {
     const url = request.nextUrl.clone();
     url.pathname = "/sign-in";
     url.search = "";
@@ -31,10 +40,10 @@ export function proxy(request: NextRequest): NextResponse {
 }
 
 export const config = {
-  // Pages only: not the API proxy, static files or prefetches.
+  // Everything except Next's static assets and prefetches.
   matcher: [
     {
-      source: "/((?!api|_next/static|_next/image|favicon.ico).*)",
+      source: "/((?!_next/static|_next/image|favicon.ico).*)",
       missing: [{ type: "header", key: "next-router-prefetch" }],
     },
   ],
