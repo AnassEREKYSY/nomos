@@ -1,6 +1,6 @@
 # Nomos
 
-> *νόμος* (Greek): law, rule.
+> _νόμος_ (Greek): law, rule.
 
 Quotes and invoices that follow the rules of your country and your company type.
 
@@ -12,14 +12,14 @@ Built in public, one sprint per day. Work in progress.
 
 ## Stack
 
-| Layer | Technology |
-|---|---|
-| Web | Next.js, TypeScript |
-| API | NestJS on Fastify |
-| Database | PostgreSQL, Drizzle ORM |
-| Cache & jobs | Redis, BullMQ |
-| Tooling | pnpm workspaces, Turborepo |
-| Delivery | Docker, GitHub Actions, Nginx |
+| Layer        | Technology                    |
+| ------------ | ----------------------------- |
+| Web          | Next.js, TypeScript           |
+| API          | NestJS on Fastify             |
+| Database     | PostgreSQL, Drizzle ORM       |
+| Cache & jobs | Redis, BullMQ                 |
+| Tooling      | pnpm workspaces, Turborepo    |
+| Delivery     | Docker, GitHub Actions, Nginx |
 
 ## License
 
