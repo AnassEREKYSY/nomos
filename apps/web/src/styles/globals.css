@@ -1,0 +1,88 @@
+@import "@fontsource/instrument-sans/400.css";
+@import "@fontsource/instrument-sans/500.css";
+@import "@fontsource/instrument-sans/600.css";
+@import "@fontsource/instrument-sans/700.css";
+
+/* Nomos design tokens. Every color pair used for text passes WCAG AA (4.5:1). */
+:root {
+  --font: "Instrument Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+
+  --ink: #1c1c1e;
+  --ink-2: #3a3a3c;
+  --muted: #6e6e73;
+  --subtle: #8e8e93;
+
+  --surface: #ffffff;
+  --sidebar: #f7f7f5;
+  --canvas: #f4f4f1;
+  --line: #ecece8;
+  --line-strong: #e2e2de;
+
+  --accent: #5a4fcf;
+  --accent-hover: #463cb0;
+  --accent-soft: #efedfc;
+  --accent-wash: #f4f3fd;
+
+  --danger: #c2361f;
+  --danger-soft: #fdf1ee;
+  --danger-ink: #8f2a17;
+  --warning: #d98a00;
+  --success: #2f7a50;
+
+  --radius-sm: 8px;
+  --radius: 10px;
+  --radius-lg: 14px;
+  --shadow-panel: 0 12px 32px rgba(28, 28, 30, 0.06);
+  --focus-ring: 0 0 0 3px var(--accent-soft);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: 15px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+}
+
+a {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+a:hover {
+  color: var(--accent-hover);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
