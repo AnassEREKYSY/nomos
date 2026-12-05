@@ -178,6 +178,18 @@ describe.skipIf(!ownerUrl)("database (integration)", () => {
       );
     });
 
+    it("refuses to point at another company's client, even knowing its id", async () => {
+      const [secret] = await withTenant(app.db, { companyId: companyB, userId: userB }, (tx) =>
+        tx.select({ id: clients.id }).from(clients),
+      );
+      await expectDbError(
+        withTenant(app.db, { companyId: companyA, userId: userA }, (tx) =>
+          tx.insert(invoices).values({ companyId: companyA, clientId: secret!.id, currency: "EUR" }),
+        ),
+        /invoices_client_fk/,
+      );
+    });
+
     it("lists only the companies the user belongs to", async () => {
       const visible = await withTenant(app.db, { companyId: null, userId: userA }, (tx) =>
         tx.select({ id: companies.id }).from(companies),
@@ -188,6 +200,7 @@ describe.skipIf(!ownerUrl)("database (integration)", () => {
 
   describe("issued invoices are immutable", () => {
     let invoiceId: string;
+    let clientId: string;
     const ctx = () => ({ companyId: companyA, userId: userA });
 
     beforeAll(async () => {
@@ -196,6 +209,7 @@ describe.skipIf(!ownerUrl)("database (integration)", () => {
           .insert(clients)
           .values({ companyId: companyA, kind: "business", name: "Client A" })
           .returning({ id: clients.id });
+        clientId = client!.id;
         const [invoice] = await tx
           .insert(invoices)
           .values({ companyId: companyA, clientId: client!.id, currency: "EUR" })
@@ -236,12 +250,73 @@ describe.skipIf(!ownerUrl)("database (integration)", () => {
       );
     });
 
-    it("refuses to add or edit lines", async () => {
+    it("refuses to edit a line", async () => {
       await expectDbError(
         withTenant(app.db, ctx(), (tx) =>
           tx.update(invoiceLines).set({ description: "Edited" }).where(eq(invoiceLines.invoiceId, invoiceId)),
         ),
         /issued invoice/,
+      );
+    });
+
+    it("refuses to add a line", async () => {
+      await expectDbError(
+        withTenant(app.db, ctx(), (tx) =>
+          tx.insert(invoiceLines).values({
+            companyId: companyA,
+            invoiceId,
+            position: 2,
+            description: "Sneaky extra",
+            quantity: "1",
+            unitPriceMinor: 1,
+            subtotalMinor: 1,
+            vatMinor: 0,
+            totalMinor: 1,
+          }),
+        ),
+        /issued invoice/,
+      );
+    });
+
+    it("refuses to move a line from the issued invoice to a draft", async () => {
+      await expectDbError(
+        withTenant(app.db, ctx(), async (tx) => {
+          const [draft] = await tx
+            .insert(invoices)
+            .values({ companyId: companyA, clientId: clientId, currency: "EUR" })
+            .returning({ id: invoices.id });
+          await tx
+            .update(invoiceLines)
+            .set({ invoiceId: draft!.id })
+            .where(eq(invoiceLines.invoiceId, invoiceId));
+        }),
+        /issued invoice/,
+      );
+    });
+
+    it("refuses to change the printed notes", async () => {
+      await expectDbError(
+        withTenant(app.db, ctx(), (tx) =>
+          tx.update(invoices).set({ notes: "Changed after issue" }).where(eq(invoices.id, invoiceId)),
+        ),
+        /immutable/,
+      );
+    });
+
+    it("refuses to create an invoice directly as issued", async () => {
+      await expectDbError(
+        withTenant(app.db, ctx(), (tx) =>
+          tx.insert(invoices).values({
+            companyId: companyA,
+            clientId,
+            currency: "EUR",
+            status: "issued",
+            number: "F-FAKE-1",
+            issueDate: "2026-12-05",
+            issuedAt: new Date(),
+          }),
+        ),
+        /created as a draft/,
       );
     });
 
@@ -264,6 +339,38 @@ describe.skipIf(!ownerUrl)("database (integration)", () => {
       );
       expect(row?.status).toBe("paid");
     });
+
+    it("refuses to cancel a paid invoice directly", async () => {
+      await expectDbError(
+        withTenant(app.db, ctx(), (tx) =>
+          tx.update(invoices).set({ status: "cancelled" }).where(eq(invoices.id, invoiceId)),
+        ),
+        /cannot go from paid to cancelled/,
+      );
+    });
+
+    it("deletes a draft invoice together with its lines", async () => {
+      await withTenant(app.db, ctx(), async (tx) => {
+        const [draft] = await tx
+          .insert(invoices)
+          .values({ companyId: companyA, clientId, currency: "EUR" })
+          .returning({ id: invoices.id });
+        await tx.insert(invoiceLines).values({
+          companyId: companyA,
+          invoiceId: draft!.id,
+          position: 1,
+          description: "Draft line",
+          quantity: "1",
+          unitPriceMinor: 100,
+          subtotalMinor: 100,
+          vatMinor: 0,
+          totalMinor: 100,
+        });
+        await tx.delete(invoices).where(eq(invoices.id, draft!.id));
+        const left = await tx.select().from(invoiceLines).where(eq(invoiceLines.invoiceId, draft!.id));
+        expect(left).toEqual([]);
+      });
+    });
   });
 
   describe("gapless numbering", () => {
@@ -271,7 +378,7 @@ describe.skipIf(!ownerUrl)("database (integration)", () => {
       const values = await Promise.all(
         Array.from({ length: 20 }, () =>
           withTenant(app.db, { companyId: companyA, userId: userA }, (tx) =>
-            nextSequenceValue(tx, companyA, "invoice", "concurrency-test"),
+            nextSequenceValue(tx, "invoice", "concurrency-test"),
           ),
         ),
       );
@@ -281,26 +388,36 @@ describe.skipIf(!ownerUrl)("database (integration)", () => {
     it("returns the number when the transaction rolls back", async () => {
       await expect(
         withTenant(app.db, { companyId: companyA, userId: userA }, async (tx) => {
-          await nextSequenceValue(tx, companyA, "invoice", "rollback-test");
+          await nextSequenceValue(tx, "invoice", "rollback-test");
           throw new Error("issue failed");
         }),
       ).rejects.toThrow("issue failed");
       const value = await withTenant(app.db, { companyId: companyA, userId: userA }, (tx) =>
-        nextSequenceValue(tx, companyA, "invoice", "rollback-test"),
+        nextSequenceValue(tx, "invoice", "rollback-test"),
       );
       expect(value).toBe(1);
     });
   });
 
   it("keeps the audit log append-only", async () => {
+    // Writing an entry works...
+    await withTenant(app.db, { companyId: companyA, userId: userA }, (tx) =>
+      tx.execute(
+        sql`INSERT INTO audit_log (company_id, user_id, action, entity) VALUES (${companyA}, ${userA}, 'test', 'test')`,
+      ),
+    );
+    // ...removing or rewriting one does not.
     await expectDbError(
-      withTenant(app.db, { companyId: companyA, userId: userA }, async (tx) => {
-        await tx.execute(
-          sql`INSERT INTO audit_log (company_id, user_id, action, entity) VALUES (${companyA}, ${userA}, 'test', 'test')`,
-        );
-        await tx.execute(sql`DELETE FROM audit_log WHERE company_id = ${companyA}`);
-      }),
-      /permission denied|append-only/,
+      withTenant(app.db, { companyId: companyA, userId: userA }, (tx) =>
+        tx.execute(sql`DELETE FROM audit_log WHERE company_id = ${companyA}`),
+      ),
+      /permission denied for table audit_log/,
+    );
+    await expectDbError(
+      withTenant(app.db, { companyId: companyA, userId: userA }, (tx) =>
+        tx.execute(sql`UPDATE audit_log SET action = 'forged' WHERE company_id = ${companyA}`),
+      ),
+      /permission denied for table audit_log/,
     );
   });
 });
