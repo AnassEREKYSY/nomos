@@ -1,0 +1,263 @@
+import { sql } from "drizzle-orm";
+import {
+  char,
+  check,
+  date,
+  index,
+  integer,
+  jsonb,
+  numeric,
+  pgTable,
+  primaryKey,
+  smallint,
+  text,
+  timestamp,
+  uniqueIndex,
+  uuid,
+} from "drizzle-orm/pg-core";
+import { id, money, timestamps } from "./columns.js";
+import { clientKind, documentKind, invoiceKind, invoiceStatus, paymentMethod, quoteStatus } from "./enums.js";
+import { address, companies, users } from "./identity.js";
+
+/** Every tenant table carries company_id: row-level security filters on it. */
+const companyId = () =>
+  uuid("company_id")
+    .notNull()
+    .references(() => companies.id, { onDelete: "cascade" });
+
+export const clients = pgTable(
+  "clients",
+  {
+    id: id(),
+    companyId: companyId(),
+    kind: clientKind("kind").notNull(),
+    name: text("name").notNull(),
+    email: text("email"),
+    phone: text("phone"),
+    ...address,
+    vatNumber: text("vat_number"),
+    identifiers: jsonb("identifiers").$type<Record<string, string>>().notNull().default({}),
+    notes: text("notes"),
+    archivedAt: timestamp("archived_at", { withTimezone: true }),
+    ...timestamps,
+  },
+  (t) => [index("clients_company_name_idx").on(t.companyId, t.name)],
+);
+
+export const products = pgTable(
+  "products",
+  {
+    id: id(),
+    companyId: companyId(),
+    name: text("name").notNull(),
+    description: text("description"),
+    unit: text("unit"),
+    unitPriceMinor: money("unit_price_minor").notNull(),
+    /** VAT rate in basis points (2000 = 20 %). */
+    vatRateBp: smallint("vat_rate_bp").notNull().default(0),
+    archivedAt: timestamp("archived_at", { withTimezone: true }),
+    ...timestamps,
+  },
+  (t) => [
+    index("products_company_name_idx").on(t.companyId, t.name),
+    check("products_price_ck", sql`${t.unitPriceMinor} >= 0`),
+    check("products_vat_ck", sql`${t.vatRateBp} BETWEEN 0 AND 10000`),
+  ],
+);
+
+/**
+ * Gapless numbering. A number is taken with UPDATE ... RETURNING inside the transaction that issues the
+ * document, so a rollback gives the number back and two concurrent issues can never get the same one.
+ */
+export const documentSequences = pgTable(
+  "document_sequences",
+  {
+    companyId: companyId(),
+    kind: documentKind("kind").notNull(),
+    /** "all" when numbering never resets, "2026" when it resets every year. */
+    periodKey: text("period_key").notNull(),
+    nextValue: integer("next_value").notNull().default(1),
+  },
+  (t) => [
+    primaryKey({ columns: [t.companyId, t.kind, t.periodKey] }),
+    check("document_sequences_next_ck", sql`${t.nextValue} >= 1`),
+  ],
+);
+
+/** Totals shared by quotes and invoices, recomputed by the API from the lines. */
+const totals = {
+  subtotalMinor: money("subtotal_minor").notNull().default(0),
+  vatMinor: money("vat_minor").notNull().default(0),
+  totalMinor: money("total_minor").notNull().default(0),
+};
+
+/**
+ * Snapshots freeze who the parties were and which rules applied when the document was issued,
+ * so editing a client or a yearly rule update never rewrites an issued document.
+ */
+const snapshots = {
+  ruleSetIds: uuid("rule_set_ids")
+    .array()
+    .notNull()
+    .default(sql`'{}'::uuid[]`),
+  companySnapshot: jsonb("company_snapshot").$type<Record<string, unknown>>(),
+  clientSnapshot: jsonb("client_snapshot").$type<Record<string, unknown>>(),
+  /** Legal mentions exactly as printed. */
+  mentions: jsonb("mentions").$type<{ key: string; text: string }[]>().notNull().default([]),
+};
+
+export const quotes = pgTable(
+  "quotes",
+  {
+    id: id(),
+    companyId: companyId(),
+    clientId: uuid("client_id")
+      .notNull()
+      .references(() => clients.id),
+    number: text("number"),
+    status: quoteStatus("status").notNull().default("draft"),
+    issueDate: date("issue_date"),
+    validUntil: date("valid_until"),
+    currency: char("currency", { length: 3 }).notNull(),
+    ...totals,
+    notes: text("notes"),
+    terms: text("terms"),
+    ...snapshots,
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    sentAt: timestamp("sent_at", { withTimezone: true }),
+    ...timestamps,
+  },
+  (t) => [
+    uniqueIndex("quotes_company_number_uq")
+      .on(t.companyId, t.number)
+      .where(sql`${t.number} IS NOT NULL`),
+    index("quotes_company_status_idx").on(t.companyId, t.status, t.issueDate),
+    check("quotes_totals_ck", sql`${t.subtotalMinor} >= 0 AND ${t.vatMinor} >= 0 AND ${t.totalMinor} >= 0`),
+    check(
+      "quotes_validity_ck",
+      sql`${t.validUntil} IS NULL OR ${t.issueDate} IS NULL OR ${t.validUntil} >= ${t.issueDate}`,
+    ),
+  ],
+);
+
+export const invoices = pgTable(
+  "invoices",
+  {
+    id: id(),
+    companyId: companyId(),
+    clientId: uuid("client_id")
+      .notNull()
+      .references(() => clients.id),
+    quoteId: uuid("quote_id").references(() => quotes.id),
+    kind: invoiceKind("kind").notNull().default("standard"),
+    /** For credit notes: the invoice being corrected. */
+    creditedInvoiceId: uuid("credited_invoice_id"),
+    /** Assigned when the invoice is issued. A draft has no number. */
+    number: text("number"),
+    status: invoiceStatus("status").notNull().default("draft"),
+    issueDate: date("issue_date"),
+    dueDate: date("due_date"),
+    currency: char("currency", { length: 3 }).notNull(),
+    ...totals,
+    amountPaidMinor: money("amount_paid_minor").notNull().default(0),
+    notes: text("notes"),
+    ...snapshots,
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    issuedAt: timestamp("issued_at", { withTimezone: true }),
+    ...timestamps,
+  },
+  (t) => [
+    uniqueIndex("invoices_company_number_uq")
+      .on(t.companyId, t.number)
+      .where(sql`${t.number} IS NOT NULL`),
+    index("invoices_company_status_due_idx").on(t.companyId, t.status, t.dueDate),
+    index("invoices_company_issue_idx").on(t.companyId, t.issueDate),
+    index("invoices_client_idx").on(t.clientId),
+    check("invoices_totals_ck", sql`${t.subtotalMinor} >= 0 AND ${t.vatMinor} >= 0 AND ${t.totalMinor} >= 0`),
+    check("invoices_paid_ck", sql`${t.amountPaidMinor} >= 0 AND ${t.amountPaidMinor} <= ${t.totalMinor}`),
+    check(
+      "invoices_due_ck",
+      sql`${t.dueDate} IS NULL OR ${t.issueDate} IS NULL OR ${t.dueDate} >= ${t.issueDate}`,
+    ),
+    check(
+      "invoices_issued_ck",
+      sql`${t.status} = 'draft' OR (${t.number} IS NOT NULL AND ${t.issueDate} IS NOT NULL AND ${t.issuedAt} IS NOT NULL)`,
+    ),
+    check("invoices_credit_note_ck", sql`(${t.kind} = 'credit_note') = (${t.creditedInvoiceId} IS NOT NULL)`),
+  ],
+);
+
+/** Columns shared by quote and invoice lines. Line amounts are computed by the API and stored. */
+const lineColumns = {
+  id: id(),
+  companyId: companyId(),
+  position: smallint("position").notNull(),
+  description: text("description").notNull(),
+  quantity: numeric("quantity", { precision: 12, scale: 3 }).notNull(),
+  unit: text("unit"),
+  unitPriceMinor: money("unit_price_minor").notNull(),
+  discountBp: smallint("discount_bp").notNull().default(0),
+  vatRateBp: smallint("vat_rate_bp").notNull().default(0),
+  subtotalMinor: money("subtotal_minor").notNull(),
+  vatMinor: money("vat_minor").notNull(),
+  totalMinor: money("total_minor").notNull(),
+};
+
+export const quoteLines = pgTable(
+  "quote_lines",
+  {
+    ...lineColumns,
+    quoteId: uuid("quote_id")
+      .notNull()
+      .references(() => quotes.id, { onDelete: "cascade" }),
+  },
+  (t) => [
+    uniqueIndex("quote_lines_position_uq").on(t.quoteId, t.position),
+    check("quote_lines_quantity_ck", sql`${t.quantity} > 0`),
+    check(
+      "quote_lines_rates_ck",
+      sql`${t.discountBp} BETWEEN 0 AND 10000 AND ${t.vatRateBp} BETWEEN 0 AND 10000`,
+    ),
+    check("quote_lines_amounts_ck", sql`${t.unitPriceMinor} >= 0 AND ${t.subtotalMinor} >= 0`),
+  ],
+);
+
+export const invoiceLines = pgTable(
+  "invoice_lines",
+  {
+    ...lineColumns,
+    invoiceId: uuid("invoice_id")
+      .notNull()
+      .references(() => invoices.id, { onDelete: "cascade" }),
+  },
+  (t) => [
+    uniqueIndex("invoice_lines_position_uq").on(t.invoiceId, t.position),
+    check("invoice_lines_quantity_ck", sql`${t.quantity} > 0`),
+    check(
+      "invoice_lines_rates_ck",
+      sql`${t.discountBp} BETWEEN 0 AND 10000 AND ${t.vatRateBp} BETWEEN 0 AND 10000`,
+    ),
+    check("invoice_lines_amounts_ck", sql`${t.unitPriceMinor} >= 0 AND ${t.subtotalMinor} >= 0`),
+  ],
+);
+
+export const payments = pgTable(
+  "payments",
+  {
+    id: id(),
+    companyId: companyId(),
+    invoiceId: uuid("invoice_id")
+      .notNull()
+      .references(() => invoices.id, { onDelete: "restrict" }),
+    amountMinor: money("amount_minor").notNull(),
+    paidOn: date("paid_on").notNull(),
+    method: paymentMethod("method").notNull(),
+    reference: text("reference"),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    ...timestamps,
+  },
+  (t) => [
+    index("payments_invoice_idx").on(t.invoiceId),
+    check("payments_amount_ck", sql`${t.amountMinor} > 0`),
+  ],
+);
