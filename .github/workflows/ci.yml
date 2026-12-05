@@ -34,6 +34,18 @@ jobs:
       - run: pnpm test
       - run: pnpm build
 
+      - name: Smoke test the compiled API
+        env:
+          NODE_ENV: production
+          WEB_ORIGIN: https://example.com
+        run: |
+          node apps/api/dist/main.js &
+          for i in $(seq 1 20); do
+            curl -fsS http://127.0.0.1:4000/api/v1/health && exit 0
+            sleep 1
+          done
+          echo "API did not become healthy" && exit 1
+
   audit:
     name: Dependency audit
     runs-on: ubuntu-latest
