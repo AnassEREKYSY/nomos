@@ -2,7 +2,7 @@ import "reflect-metadata";
 import { type NestFastifyApplication } from "@nestjs/platform-fastify";
 import path from "node:path";
 import { Client } from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.factory.js";
 import { runMigrations } from "../src/database/migrate.js";
 
@@ -43,8 +43,19 @@ describe.skipIf(!ownerUrl)("authentication (integration)", () => {
   let app: NestFastifyApplication;
   const email = `hadi-${Date.now()}@studio.fr`;
 
+  // Each test speaks from its own address, so per-IP rate limits from one test never leak into the next.
+  let testNumber = 0;
+  beforeEach(() => {
+    testNumber += 1;
+  });
   const post = (url: string, payload: unknown, headers: Record<string, string> = {}) =>
-    app.inject({ method: "POST", url, payload: payload as object, headers: { origin: ORIGIN, ...headers } });
+    app.inject({
+      method: "POST",
+      url,
+      payload: payload as object,
+      remoteAddress: `192.168.1.${testNumber}`,
+      headers: { origin: ORIGIN, ...headers },
+    });
 
   beforeAll(async () => {
     await runMigrations(ownerUrl as string, path.resolve(__dirname, "../drizzle"));
@@ -129,6 +140,50 @@ describe.skipIf(!ownerUrl)("authentication (integration)", () => {
     }
     const res = await post("/api/v1/auth/sign-in", { email: victim, password: PASSWORD });
     expect(res.statusCode).toBe(401);
+  });
+
+  it("starts counting again once a lock has expired, so one request cannot keep an account locked", async () => {
+    const user = `expiry-${Date.now()}@studio.fr`;
+    await post("/api/v1/auth/sign-up", { email: user, password: PASSWORD, fullName: "Expiry" });
+    for (let i = 0; i < 5; i++) await post("/api/v1/auth/sign-in", { email: user, password: `wrong-${i}` });
+
+    const admin = new Client({ connectionString: ownerUrl });
+    await admin.connect();
+    await admin.query("UPDATE users SET locked_until = now() - interval '1 second' WHERE email = $1", [user]);
+
+    await post("/api/v1/auth/sign-in", { email: user, password: "one more wrong" });
+    const { rows } = await admin.query(
+      "SELECT failed_login_count, locked_until FROM users WHERE email = $1",
+      [user],
+    );
+    await admin.end();
+    expect(rows[0]).toMatchObject({ failed_login_count: 1, locked_until: null });
+
+    const res = await post("/api/v1/auth/sign-in", { email: user, password: PASSWORD });
+    expect(res.statusCode).toBe(200);
+  });
+
+  it("does not let a concurrent burst slip past the 5-attempt limit", async () => {
+    const user = `burst-${Date.now()}@studio.fr`;
+    await post("/api/v1/auth/sign-up", { email: user, password: PASSWORD, fullName: "Burst" });
+    // 30 attempts at once from 30 addresses (so per-IP limits do not interfere); the right password is last.
+    const results = await Promise.all(
+      Array.from({ length: 30 }, (_, i) =>
+        app.inject({
+          method: "POST",
+          url: "/api/v1/auth/sign-in",
+          remoteAddress: `10.0.0.${i + 1}`,
+          headers: { origin: ORIGIN },
+          payload: { email: user, password: i === 29 ? PASSWORD : `wrong-${i}` },
+        }),
+      ),
+    );
+    expect(results.filter((r) => r.statusCode === 200)).toHaveLength(0);
+    const admin = new Client({ connectionString: ownerUrl });
+    await admin.connect();
+    const { rows } = await admin.query("SELECT locked_until FROM users WHERE email = $1", [user]);
+    await admin.end();
+    expect(rows[0].locked_until).not.toBeNull();
   });
 
   it("refuses a state-changing request from another origin (CSRF)", async () => {

@@ -53,6 +53,8 @@ const envSchema = z
     /** Optional in development and tests (rate limits then live in memory), required in production. */
     REDIS_URL: z.string().optional(),
     SESSION_TTL_DAYS: z.coerce.number().int().min(1).max(90).default(30),
+    /** A session unused for this many days ends, whatever its absolute expiry. */
+    SESSION_IDLE_DAYS: z.coerce.number().int().min(1).max(30).default(7),
   })
   .transform((env, ctx) => {
     if (env.NODE_ENV === "production") {

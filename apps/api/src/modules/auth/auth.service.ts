@@ -40,16 +40,15 @@ export class AuthService {
 
   async signIn(input: SignInInput, client: ClientInfo): Promise<IssuedSession> {
     const facts = await this.repository.findLoginFacts(input.email);
-    if (!facts) {
+    const attempt = facts ? await this.repository.claimLoginAttempt(facts.userId) : null;
+    if (!facts || attempt === null || attempt > MAX_FAILED_LOGINS) {
+      // Unknown email, locked account, or attempts beyond the limit: same work, same answer, same timing.
       await verifyPassword(await dummyPasswordHash(), input.password);
-      throw new UnauthorizedException(INVALID_CREDENTIALS);
-    }
-    if (facts.lockedUntil && facts.lockedUntil > new Date()) {
-      // Same message as a wrong password: a locked account is not confirmed to an attacker.
+      if (facts && attempt !== null) await this.repository.lockAccount(facts.userId, LOCK_MINUTES);
       throw new UnauthorizedException(INVALID_CREDENTIALS);
     }
     if (!(await verifyPassword(facts.passwordHash, input.password))) {
-      await this.repository.recordFailedLogin(facts.userId, MAX_FAILED_LOGINS, LOCK_MINUTES);
+      if (attempt >= MAX_FAILED_LOGINS) await this.repository.lockAccount(facts.userId, LOCK_MINUTES);
       throw new UnauthorizedException(INVALID_CREDENTIALS);
     }
     await this.repository.recordSuccessfulLogin(facts.userId);
@@ -62,7 +61,7 @@ export class AuthService {
 
   async resolveSession(token: string): Promise<SessionUser | null> {
     const tokenHash = hashSessionToken(token);
-    const user = await this.repository.findActiveSession(tokenHash);
+    const user = await this.repository.findActiveSession(tokenHash, this.env.SESSION_IDLE_DAYS);
     if (user) await this.repository.touchSession(tokenHash);
     return user;
   }
@@ -77,7 +76,8 @@ export class AuthService {
       ...client,
     });
     const fullUser = reload
-      ? ((await this.repository.findActiveSession(hashSessionToken(token))) ?? user)
+      ? ((await this.repository.findActiveSession(hashSessionToken(token), this.env.SESSION_IDLE_DAYS)) ??
+        user)
       : user;
     return { user: fullUser, token, expiresAt };
   }

@@ -56,15 +56,29 @@ export class AuthRepository {
     };
   }
 
-  /** Counts a failure and locks the account once the limit is reached, in one statement. */
-  async recordFailedLogin(userId: string, maxAttempts: number, lockMinutes: number): Promise<void> {
-    await this.db.execute(sql`
+  /**
+   * Claims one sign-in attempt BEFORE the password is checked, in a single statement. The row lock serialises
+   * concurrent attempts, so a burst cannot slip past the limit while Argon2 runs. When a previous lock has
+   * expired, counting starts again from one. Returns null while the account is locked.
+   */
+  async claimLoginAttempt(userId: string): Promise<number | null> {
+    const result = await this.db.execute<{ attempt: number }>(sql`
       UPDATE users SET
-        failed_login_count = failed_login_count + 1,
-        locked_until = CASE WHEN failed_login_count + 1 >= ${maxAttempts}
-                            THEN now() + make_interval(mins => ${lockMinutes}) ELSE locked_until END
-      WHERE id = ${userId}
+        failed_login_count = CASE WHEN locked_until IS NOT NULL AND locked_until <= now() THEN 1
+                                  ELSE failed_login_count + 1 END,
+        locked_until = CASE WHEN locked_until IS NOT NULL AND locked_until <= now() THEN NULL
+                            ELSE locked_until END
+      WHERE id = ${userId} AND (locked_until IS NULL OR locked_until <= now())
+      RETURNING failed_login_count AS attempt
     `);
+    const attempt = result.rows[0]?.attempt;
+    return attempt === undefined ? null : Number(attempt);
+  }
+
+  async lockAccount(userId: string, lockMinutes: number): Promise<void> {
+    await this.db.execute(
+      sql`UPDATE users SET locked_until = now() + make_interval(mins => ${lockMinutes}) WHERE id = ${userId}`,
+    );
   }
 
   async recordSuccessfulLogin(userId: string): Promise<void> {
@@ -78,7 +92,7 @@ export class AuthRepository {
     await this.db.insert(sessions).values(session);
   }
 
-  async findActiveSession(tokenHash: string): Promise<SessionUser | null> {
+  async findActiveSession(tokenHash: string, idleDays: number): Promise<SessionUser | null> {
     const rows = await this.db
       .select({ id: users.id, email: users.email, fullName: users.fullName })
       .from(sessions)

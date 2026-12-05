@@ -39,21 +39,29 @@ export async function createApp(): Promise<NestFastifyApplication> {
   });
   await app.register(cookie);
   // Limits are opt-in per route (auth routes). Counters live in Redis so they hold across API instances.
+  const rateLimitRedis = env.REDIS_URL ? new Redis(env.REDIS_URL, { maxRetriesPerRequest: 1 }) : null;
   await app.register(rateLimit, {
     global: false,
+    // If Redis is unreachable, sign-in keeps working: the per-account lockout in Postgres still applies.
+    skipOnError: true,
     // Thrown as a Nest HttpException so the global exception layer answers 429, not 500.
     errorResponseBuilder: (_request, context) =>
       new HttpException(
         { statusCode: 429, message: `Too many attempts. Try again in ${context.after}.` },
         HttpStatus.TOO_MANY_REQUESTS,
       ),
-    ...(env.REDIS_URL ? { redis: new Redis(env.REDIS_URL, { maxRetriesPerRequest: 1 }) } : {}),
+    ...(rateLimitRedis ? { redis: rateLimitRedis } : {}),
   });
   app.enableCors({ origin: env.WEB_ORIGIN, credentials: true });
   app.getHttpAdapter().getInstance().addHook("onRequest", originCheck(env.WEB_ORIGIN));
   app.setGlobalPrefix("api");
   app.enableVersioning({ type: VersioningType.URI });
   app.enableShutdownHooks();
+  if (rateLimitRedis)
+    app
+      .getHttpAdapter()
+      .getInstance()
+      .addHook("onClose", async () => rateLimitRedis.disconnect());
 
   return app;
 }
