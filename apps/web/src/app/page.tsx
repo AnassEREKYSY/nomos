@@ -1,9 +1,6 @@
-// Placeholder until the approved design system lands.
-export default function HomePage() {
-  return (
-    <main>
-      <h1>Nomos</h1>
-      <p>Quotes and invoices that follow the rules of your country and your company type.</p>
-    </main>
-  );
+import { redirect } from "next/navigation";
+
+/** The app lives at /invoices; the proxy already sends visitors without a session to /sign-in. */
+export default function Home() {
+  redirect("/invoices");
 }
