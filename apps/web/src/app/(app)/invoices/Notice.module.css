@@ -1,0 +1,13 @@
+.notice {
+  padding: 14px 16px;
+  border-radius: var(--radius-lg);
+  background: var(--accent-wash);
+  color: var(--ink-2);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.notice strong {
+  color: var(--ink);
+  font-weight: 600;
+}

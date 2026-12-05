@@ -1,0 +1,136 @@
+.shell {
+  min-height: 100vh;
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.side {
+  flex: 1 1 232px;
+  max-width: 240px;
+  background: var(--sidebar);
+  border-right: 1px solid var(--line);
+  padding: 20px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 14px;
+}
+
+.company {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px 22px;
+}
+
+.mark {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  background: var(--ink);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+}
+
+.companyName {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.2;
+  font-weight: 700;
+}
+
+.companyMeta {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.group {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--subtle);
+  padding: 16px 10px 6px;
+}
+
+.link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 36px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  color: var(--ink-2);
+}
+
+.link:hover {
+  background: #efefec;
+  color: var(--ink);
+}
+
+.link[aria-current="page"] {
+  background: var(--surface);
+  box-shadow: 0 0 0 1px #e6e6e2;
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.later {
+  color: var(--subtle);
+}
+
+.soon {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-radius: 6px;
+  padding: 2px 6px;
+}
+
+.foot {
+  margin-top: auto;
+  padding: 14px 10px 0;
+  border-top: 1px solid var(--line);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.word {
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.signOut {
+  border: 0;
+  background: transparent;
+  font: 500 13px var(--font);
+  color: var(--muted);
+  cursor: pointer;
+  padding: 8px 0;
+}
+
+.content {
+  flex: 999 1 560px;
+  min-width: 0;
+}
+
+@media (max-width: 720px) {
+  .side {
+    max-width: none;
+  }
+}
+
+.signOutError {
+  margin: auto 10px 8px;
+  font-size: 12px;
+  color: var(--danger);
+}
+
+.signOutError + .foot {
+  margin-top: 0;
+}

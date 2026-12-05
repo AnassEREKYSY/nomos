@@ -2,7 +2,7 @@ import type { NextConfig } from "next";
 
 const isProd = process.env.NODE_ENV === "production";
 
-// Baseline hardening. The strict nonce-based Content-Security-Policy arrives with the frontend security layer.
+// Baseline hardening. The nonce-based Content-Security-Policy is set per request in src/proxy.ts.
 const securityHeaders = [
   { key: "X-Content-Type-Options", value: "nosniff" },
   { key: "X-Frame-Options", value: "DENY" },
