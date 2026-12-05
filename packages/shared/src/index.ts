@@ -2,3 +2,4 @@ export * from "./money.js";
 export * from "./rules.js";
 export * from "./numbering.js";
 export * from "./auth.js";
+export * from "./company.js";

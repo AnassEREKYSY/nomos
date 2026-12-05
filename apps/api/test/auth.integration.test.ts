@@ -125,7 +125,8 @@ describe.skipIf(!ownerUrl)("authentication (integration)", () => {
     const admin = new Client({ connectionString: ownerUrl });
     await admin.connect();
     await admin.query(
-      "UPDATE sessions SET last_seen_at = now() - interval '8 days' WHERE revoked_at IS NULL",
+      "UPDATE sessions SET last_seen_at = now() - interval '8 days' WHERE user_id = (SELECT id FROM users WHERE email = $1)",
+      [email],
     );
     await admin.end();
     const me = await app.inject({ method: "GET", url: "/api/v1/auth/me", headers: { cookie } });
