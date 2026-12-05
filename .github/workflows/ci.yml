@@ -48,6 +48,35 @@ jobs:
           cat api.log
           exit 1
 
+  database:
+    name: Database integration tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: nomos_test
+          POSTGRES_USER: nomos_owner
+          POSTGRES_PASSWORD: ${{ github.run_id }}-ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U nomos_owner -d nomos_test"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      DATABASE_MIGRATION_URL: postgres://nomos_owner:${{ github.run_id }}-ci@localhost:5432/nomos_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @nomos/shared build
+      - run: pnpm --filter @nomos/api test:integration
+
   audit:
     name: Dependency audit
     runs-on: ubuntu-latest

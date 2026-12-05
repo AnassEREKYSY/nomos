@@ -1,7 +1,15 @@
 {
   "$schema": "https://turborepo.com/schema.json",
   "globalEnv": ["NODE_ENV"],
-  "globalPassThroughEnv": ["HOST", "PORT", "WEB_ORIGIN", "TRUST_PROXY", "LOG_LEVEL"],
+  "globalPassThroughEnv": [
+    "HOST",
+    "PORT",
+    "WEB_ORIGIN",
+    "TRUST_PROXY",
+    "LOG_LEVEL",
+    "DATABASE_URL",
+    "DATABASE_MIGRATION_URL"
+  ],
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
