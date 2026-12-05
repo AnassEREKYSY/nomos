@@ -1,8 +1,12 @@
+import cookie from "@fastify/cookie";
 import helmet from "@fastify/helmet";
-import { VersioningType } from "@nestjs/common";
+import rateLimit from "@fastify/rate-limit";
+import { HttpException, HttpStatus, VersioningType } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
 import { FastifyAdapter, type NestFastifyApplication } from "@nestjs/platform-fastify";
+import { Redis } from "ioredis";
 import { AppModule } from "./app.module.js";
+import { originCheck } from "./common/origin-check.js";
 import { type Env, loadEnv } from "./config/env.js";
 
 const ONE_MEGABYTE = 1_048_576;
@@ -33,7 +37,20 @@ export async function createApp(): Promise<NestFastifyApplication> {
     // The API only serves JSON: deny every resource type.
     contentSecurityPolicy: { directives: { defaultSrc: ["'none'"], frameAncestors: ["'none'"] } },
   });
+  await app.register(cookie);
+  // Limits are opt-in per route (auth routes). Counters live in Redis so they hold across API instances.
+  await app.register(rateLimit, {
+    global: false,
+    // Thrown as a Nest HttpException so the global exception layer answers 429, not 500.
+    errorResponseBuilder: (_request, context) =>
+      new HttpException(
+        { statusCode: 429, message: `Too many attempts. Try again in ${context.after}.` },
+        HttpStatus.TOO_MANY_REQUESTS,
+      ),
+    ...(env.REDIS_URL ? { redis: new Redis(env.REDIS_URL, { maxRetriesPerRequest: 1 }) } : {}),
+  });
   app.enableCors({ origin: env.WEB_ORIGIN, credentials: true });
+  app.getHttpAdapter().getInstance().addHook("onRequest", originCheck(env.WEB_ORIGIN));
   app.setGlobalPrefix("api");
   app.enableVersioning({ type: VersioningType.URI });
   app.enableShutdownHooks();

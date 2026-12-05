@@ -1,0 +1,104 @@
+import { Inject, Injectable } from "@nestjs/common";
+import { type SessionUser } from "@nomos/shared";
+import { and, eq, gt, isNull, sql } from "drizzle-orm";
+import { type DatabaseHandle } from "../../database/client.js";
+import { DATABASE } from "../../database/database.module.js";
+import { sessions, users } from "../../database/schema/index.js";
+
+export interface LoginFacts {
+  userId: string;
+  passwordHash: string;
+  failedLoginCount: number;
+  lockedUntil: Date | null;
+}
+
+export interface NewSession {
+  tokenHash: string;
+  userId: string;
+  expiresAt: Date;
+  ipAddress: string | null;
+  userAgent: string | null;
+}
+
+/** All SQL for authentication. Selects explicit columns: the app role cannot read password hashes directly. */
+@Injectable()
+export class AuthRepository {
+  constructor(@Inject(DATABASE) private readonly database: DatabaseHandle) {}
+
+  private get db() {
+    return this.database.db;
+  }
+
+  /** Returns null when the email is already taken (unique violation), without revealing it in timing. */
+  async createUser(email: string, passwordHash: string, fullName: string): Promise<SessionUser | null> {
+    const rows = await this.db
+      .insert(users)
+      .values({ email, passwordHash, fullName })
+      .onConflictDoNothing({ target: users.email })
+      .returning({ id: users.id, email: users.email, fullName: users.fullName });
+    return rows[0] ?? null;
+  }
+
+  async findLoginFacts(email: string): Promise<LoginFacts | null> {
+    const result = await this.db.execute<{
+      user_id: string;
+      password_hash: string;
+      failed_login_count: number;
+      locked_until: Date | null;
+    }>(sql`SELECT * FROM auth_login_facts(${email})`);
+    const row = result.rows[0];
+    if (!row) return null;
+    return {
+      userId: row.user_id,
+      passwordHash: row.password_hash,
+      failedLoginCount: Number(row.failed_login_count),
+      lockedUntil: row.locked_until ? new Date(row.locked_until) : null,
+    };
+  }
+
+  /** Counts a failure and locks the account once the limit is reached, in one statement. */
+  async recordFailedLogin(userId: string, maxAttempts: number, lockMinutes: number): Promise<void> {
+    await this.db.execute(sql`
+      UPDATE users SET
+        failed_login_count = failed_login_count + 1,
+        locked_until = CASE WHEN failed_login_count + 1 >= ${maxAttempts}
+                            THEN now() + make_interval(mins => ${lockMinutes}) ELSE locked_until END
+      WHERE id = ${userId}
+    `);
+  }
+
+  async recordSuccessfulLogin(userId: string): Promise<void> {
+    await this.db
+      .update(users)
+      .set({ failedLoginCount: 0, lockedUntil: null, lastLoginAt: new Date() })
+      .where(eq(users.id, userId));
+  }
+
+  async createSession(session: NewSession): Promise<void> {
+    await this.db.insert(sessions).values(session);
+  }
+
+  async findActiveSession(tokenHash: string): Promise<SessionUser | null> {
+    const rows = await this.db
+      .select({ id: users.id, email: users.email, fullName: users.fullName })
+      .from(sessions)
+      .innerJoin(users, eq(users.id, sessions.userId))
+      .where(
+        and(
+          eq(sessions.tokenHash, tokenHash),
+          isNull(sessions.revokedAt),
+          gt(sessions.expiresAt, sql`now()`),
+        ),
+      )
+      .limit(1);
+    return rows[0] ?? null;
+  }
+
+  async touchSession(tokenHash: string): Promise<void> {
+    await this.db.update(sessions).set({ lastSeenAt: new Date() }).where(eq(sessions.tokenHash, tokenHash));
+  }
+
+  async revokeSession(tokenHash: string): Promise<void> {
+    await this.db.update(sessions).set({ revokedAt: new Date() }).where(eq(sessions.tokenHash, tokenHash));
+  }
+}
