@@ -119,6 +119,19 @@ describe.skipIf(!ownerUrl)("authentication (integration)", () => {
     expect(after.statusCode).toBe(401);
   });
 
+  it("ends a session that has not been used for longer than the idle timeout", async () => {
+    const signIn = await post("/api/v1/auth/sign-in", { email, password: PASSWORD });
+    const cookie = sessionCookie(signIn.headers["set-cookie"]);
+    const admin = new Client({ connectionString: ownerUrl });
+    await admin.connect();
+    await admin.query(
+      "UPDATE sessions SET last_seen_at = now() - interval '8 days' WHERE revoked_at IS NULL",
+    );
+    await admin.end();
+    const me = await app.inject({ method: "GET", url: "/api/v1/auth/me", headers: { cookie } });
+    expect(me.statusCode).toBe(401);
+  });
+
   it("rejects requests without a session", async () => {
     const res = await app.inject({ method: "GET", url: "/api/v1/auth/me" });
     expect(res.statusCode).toBe(401);

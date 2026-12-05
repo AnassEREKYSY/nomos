@@ -102,6 +102,8 @@ export class AuthRepository {
           eq(sessions.tokenHash, tokenHash),
           isNull(sessions.revokedAt),
           gt(sessions.expiresAt, sql`now()`),
+          // Idle timeout: a session unused for too long ends even before its absolute expiry.
+          gt(sessions.lastSeenAt, sql`now() - make_interval(days => ${idleDays})`),
         ),
       )
       .limit(1);
