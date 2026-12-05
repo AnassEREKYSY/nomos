@@ -24,7 +24,9 @@ describe("loadEnv", () => {
   });
 
   it("refuses a TRUST_PROXY value that is not a hop count or an IP list", () => {
-    expect(() => loadEnv({ TRUST_PROXY: "true" })).toThrow(/TRUST_PROXY/);
+    for (const value of ["true", "999.1.1.1", "dead", "10.0.0.0/33", "10.0.0.1/8/1"]) {
+      expect(() => loadEnv({ TRUST_PROXY: value }), value).toThrow(/TRUST_PROXY/);
+    }
   });
 
   it("requires WEB_ORIGIN in production", () => {

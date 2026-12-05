@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import { z } from "zod";
 
 const origin = z
@@ -11,7 +12,15 @@ const origin = z
     abort: true,
   });
 
-const IP_OR_CIDR = /^(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9a-f:]+)(?:\/\d{1,3})?$/i;
+/** "10.0.0.1", "10.0.0.0/8", "::1" or "fd00::/8": a real IP, with an optional prefix in range. */
+function isIpOrCidr(entry: string): boolean {
+  const [address = "", prefix, extra] = entry.split("/");
+  const version = isIP(address);
+  if (version === 0 || extra !== undefined) return false;
+  if (prefix === undefined) return true;
+  if (!/^\d{1,3}$/.test(prefix)) return false;
+  return Number(prefix) <= (version === 4 ? 32 : 128);
+}
 
 /**
  * TRUST_PROXY tells Fastify which hops may set X-Forwarded-* headers.
@@ -28,7 +37,7 @@ const trustProxy = z
     return trimmed.split(",").map((entry) => entry.trim());
   })
   .refine(
-    (value) => !Array.isArray(value) || value.every((entry) => IP_OR_CIDR.test(entry)),
+    (value) => !Array.isArray(value) || value.every(isIpOrCidr),
     "must be false, a hop count, or a comma-separated list of IPs/CIDRs",
   );
 
