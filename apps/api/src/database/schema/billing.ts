@@ -284,7 +284,12 @@ export const payments = pgTable(
     ...timestamps,
   },
   (t) => [
-    index("payments_invoice_idx").on(t.invoiceId),
+    foreignKey({
+      name: "payments_invoice_fk",
+      columns: [t.companyId, t.invoiceId],
+      foreignColumns: [invoices.companyId, invoices.id],
+    }).onDelete("restrict"),
+    index("payments_company_invoice_idx").on(t.companyId, t.invoiceId),
     check("payments_amount_ck", sql`${t.amountMinor} > 0`),
   ],
 );

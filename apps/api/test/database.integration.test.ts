@@ -12,6 +12,7 @@ import {
   invoices,
   legalForms,
   memberships,
+  payments,
   ruleSets,
   users,
 } from "../src/database/schema/index.js";
@@ -347,6 +348,61 @@ describe.skipIf(!ownerUrl)("database (integration)", () => {
         ),
         /cannot go from paid to cancelled/,
       );
+    });
+
+    it("refuses a payment on another company's invoice or on an unknown invoice", async () => {
+      const [foreign] = await withTenant(app.db, { companyId: companyB, userId: userB }, async (tx) => {
+        const [c] = await tx.select({ id: clients.id }).from(clients);
+        return tx
+          .insert(invoices)
+          .values({ companyId: companyB, clientId: c!.id, currency: "EUR" })
+          .returning({ id: invoices.id });
+      });
+      for (const target of [foreign!.id, crypto.randomUUID()]) {
+        await expectDbError(
+          withTenant(app.db, ctx(), (tx) =>
+            tx.insert(payments).values({
+              companyId: companyA,
+              invoiceId: target,
+              amountMinor: 100,
+              paidOn: "2026-12-05",
+              method: "bank_transfer",
+            }),
+          ),
+          /payments_invoice_fk/,
+        );
+      }
+    });
+
+    it("lets a user account be deleted after it issued invoices", async () => {
+      const [creator] = await app.db
+        .insert(users)
+        .values({ email: `creator-${Date.now()}@example.com`, passwordHash: "x", fullName: "Creator" })
+        .returning({ id: users.id });
+      const issued = await withTenant(app.db, ctx(), async (tx) => {
+        const [inv] = await tx
+          .insert(invoices)
+          .values({ companyId: companyA, clientId, currency: "EUR", createdBy: creator!.id })
+          .returning({ id: invoices.id });
+        await tx
+          .update(invoices)
+          .set({
+            status: "issued",
+            number: `F-DEL-${Date.now()}`,
+            issueDate: "2026-12-05",
+            issuedAt: new Date(),
+          })
+          .where(eq(invoices.id, inv!.id));
+        return inv!.id;
+      });
+      await owner.db.delete(users).where(eq(users.id, creator!.id));
+      const [row] = await withTenant(app.db, ctx(), (tx) =>
+        tx
+          .select({ createdBy: invoices.createdBy, status: invoices.status })
+          .from(invoices)
+          .where(eq(invoices.id, issued)),
+      );
+      expect(row).toEqual({ createdBy: null, status: "issued" });
     });
 
     it("deletes a draft invoice together with its lines", async () => {

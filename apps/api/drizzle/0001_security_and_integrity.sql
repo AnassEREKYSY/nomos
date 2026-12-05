@@ -107,8 +107,12 @@ BEGIN
     RETURN NEW;
   END IF;
 
-  IF (to_jsonb(NEW) - 'status' - 'amount_paid_minor' - 'updated_at')
-     IS DISTINCT FROM (to_jsonb(OLD) - 'status' - 'amount_paid_minor' - 'updated_at') THEN
+  -- created_by may only be cleared (ON DELETE SET NULL when a user account is deleted): it is not printed.
+  IF NEW.created_by IS NOT NULL AND NEW.created_by IS DISTINCT FROM OLD.created_by THEN
+    RAISE EXCEPTION 'Issued invoice % is immutable', OLD.number USING ERRCODE = 'integrity_constraint_violation';
+  END IF;
+  IF (to_jsonb(NEW) - 'status' - 'amount_paid_minor' - 'updated_at' - 'created_by')
+     IS DISTINCT FROM (to_jsonb(OLD) - 'status' - 'amount_paid_minor' - 'updated_at' - 'created_by') THEN
     RAISE EXCEPTION 'Issued invoice % is immutable', OLD.number USING ERRCODE = 'integrity_constraint_violation';
   END IF;
 

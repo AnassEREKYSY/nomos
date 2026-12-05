@@ -1,6 +1,6 @@
 {
-  "id": "b88654f8-7f38-401a-b10e-78b3809acce5",
-  "prevId": "949cae13-23f3-4ebc-bf93-65897c19a561",
+  "id": "74d18fdb-99cb-40e3-9ce1-eeb96ff9573c",
+  "prevId": "b66c01d7-8d6c-4596-a7d8-3a4837d9a066",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -1531,9 +1531,15 @@
         }
       },
       "indexes": {
-        "payments_invoice_idx": {
-          "name": "payments_invoice_idx",
+        "payments_company_invoice_idx": {
+          "name": "payments_company_invoice_idx",
           "columns": [
+            {
+              "expression": "company_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
             {
               "expression": "invoice_id",
               "isExpression": false,
@@ -1565,6 +1571,15 @@
           "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "set null"
+        },
+        "payments_invoice_fk": {
+          "name": "payments_invoice_fk",
+          "tableFrom": "payments",
+          "columnsFrom": ["company_id", "invoice_id"],
+          "tableTo": "invoices",
+          "columnsTo": ["company_id", "id"],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
         }
       },
       "compositePrimaryKeys": {},
