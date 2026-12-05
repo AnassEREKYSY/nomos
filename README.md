@@ -21,6 +21,11 @@ Built in public, one sprint per day. Work in progress.
 | Tooling      | pnpm workspaces, Turborepo    |
 | Delivery     | Docker, GitHub Actions, Nginx |
 
+## Documentation
+
+- [Architecture](./docs/architecture.md)
+- [Decision records](./docs/adr/README.md)
+
 ## License
 
 All rights reserved.
