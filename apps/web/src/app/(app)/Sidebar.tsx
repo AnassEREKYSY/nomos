@@ -2,7 +2,8 @@
 
 import type { CompanySummary } from "@nomos/shared";
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
+import { useState } from "react";
 import { api, ApiError } from "@/lib/api";
 import styles from "./Sidebar.module.css";
 
@@ -32,7 +33,7 @@ const LATER = [
 
 export function Sidebar({ company }: { company: CompanySummary }) {
   const pathname = usePathname();
-  const router = useRouter();
+  const [signOutError, setSignOutError] = useState(false);
 
   async function signOut() {
     try {
@@ -40,11 +41,13 @@ export function Sidebar({ company }: { company: CompanySummary }) {
     } catch (error) {
       // A 401 means the session was already gone: signed out either way. Anything else must not pretend.
       if (!(error instanceof ApiError && error.status === 401)) {
-        window.alert("We couldn't sign you out. Check your connection and try again.");
+        setSignOutError(true);
         return;
       }
     }
-    router.replace("/sign-in");
+    // A full navigation, not the client router: it drops every page the router keeps in memory, so the Back
+    // button cannot show the previous user's workspace on a shared computer.
+    window.location.replace("/sign-in");
   }
 
   return (
@@ -87,6 +90,11 @@ export function Sidebar({ company }: { company: CompanySummary }) {
           <span className={styles.soon}>Soon</span>
         </Link>
       ))}
+      {signOutError ? (
+        <p role="alert" className={styles.signOutError}>
+          We couldn't sign you out. Check your connection and try again.
+        </p>
+      ) : null}
       <div className={styles.foot}>
         <span className={styles.word}>nomos</span>
         <button type="button" className={styles.signOut} onClick={signOut}>

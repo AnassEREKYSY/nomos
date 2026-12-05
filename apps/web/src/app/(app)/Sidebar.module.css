@@ -124,3 +124,13 @@
     max-width: none;
   }
 }
+
+.signOutError {
+  margin: auto 10px 8px;
+  font-size: 12px;
+  color: var(--danger);
+}
+
+.signOutError + .foot {
+  margin-top: 0;
+}
