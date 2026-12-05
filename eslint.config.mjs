@@ -27,6 +27,21 @@ export default tseslint.config(
   {
     files: ["apps/web/**/*.{ts,tsx}"],
     languageOptions: { globals: { ...globals.browser } },
+    rules: {
+      // Frontend security layer: React escapes everything it renders, unless this escape hatch is used.
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector: "JSXAttribute[name.name='dangerouslySetInnerHTML']",
+          message: "Raw HTML is forbidden: render text, React escapes it.",
+        },
+        {
+          selector: "MemberExpression[property.name=/^(innerHTML|outerHTML)$/]",
+          message: "Writing raw HTML is forbidden.",
+        },
+        { selector: "CallExpression[callee.name='eval']", message: "eval is forbidden." },
+      ],
+    },
   },
   {
     files: ["apps/api/**/*.ts"],
