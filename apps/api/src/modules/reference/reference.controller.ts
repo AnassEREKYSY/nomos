@@ -1,0 +1,36 @@
+import { Controller, Get, NotFoundException, Param, UseGuards } from "@nestjs/common";
+import { sirenSchema } from "@nomos/shared";
+import { ZodValidationPipe } from "../../common/zod-validation.pipe.js";
+import { SessionGuard } from "../auth/session.guard.js";
+import { type CountryView, type LegalFormView, ReferenceRepository } from "./reference.repository.js";
+import { SirenClient, type SirenRecord } from "./siren.client.js";
+
+@Controller({ path: "reference", version: "1" })
+export class ReferenceController {
+  constructor(
+    private readonly reference: ReferenceRepository,
+    private readonly siren: SirenClient,
+  ) {}
+
+  /** Available countries first, then the ones shown as "coming soon". */
+  @Get("countries")
+  countries(): Promise<CountryView[]> {
+    return this.reference.listCountries();
+  }
+
+  @Get("countries/:code/legal-forms")
+  async legalForms(@Param("code") code: string): Promise<LegalFormView[]> {
+    const country = await this.reference.findCountry(code.toUpperCase());
+    if (!country) throw new NotFoundException("Unknown country");
+    return country.isAvailable ? this.reference.listLegalForms(country.code) : [];
+  }
+
+  /** Signed-in users only: keeps the endpoint from becoming a free proxy to the register. */
+  @Get("siren/:siren")
+  @UseGuards(SessionGuard)
+  async lookup(@Param("siren", new ZodValidationPipe(sirenSchema)) siren: string): Promise<SirenRecord> {
+    const record = await this.siren.lookup(siren);
+    if (!record) throw new NotFoundException("No company found for this SIREN");
+    return record;
+  }
+}
