@@ -1,5 +1,10 @@
 import { Body, Controller, Get, Param, Post, Req, UseGuards } from "@nestjs/common";
-import { type CompanySummary, type CreateCompanyInput, type ResolvedRules, createCompanySchema } from "@nomos/shared";
+import {
+  type CompanySummary,
+  type CreateCompanyInput,
+  type ResolvedRules,
+  createCompanySchema,
+} from "@nomos/shared";
 import { ZodValidationPipe } from "../../common/zod-validation.pipe.js";
 import { type AuthenticatedRequest, SessionGuard } from "../auth/session.guard.js";
 import { CompaniesService, type CreatedCompany } from "./companies.service.js";

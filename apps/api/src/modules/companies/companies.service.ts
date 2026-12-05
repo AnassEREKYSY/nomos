@@ -21,7 +21,9 @@ export class CompaniesService {
   async create(userId: string, input: CreateCompanyInput): Promise<CreatedCompany> {
     const country = await this.reference.findCountry(input.countryCode);
     if (!country?.isAvailable) throw new BadRequestException("This country is not available yet");
-    const legalForm = (await this.reference.listLegalForms(country.code)).find((f) => f.code === input.legalFormCode);
+    const legalForm = (await this.reference.listLegalForms(country.code)).find(
+      (f) => f.code === input.legalFormCode,
+    );
     if (!legalForm) throw new BadRequestException("Unknown company type for this country");
     if (country.code === "FR" && input.identifiers.siren !== undefined) {
       const siren = sirenSchema.safeParse(input.identifiers.siren);
@@ -51,5 +53,7 @@ export function missingFields(rules: ResolvedRules, input: CreateCompanyInput): 
     vatNumber: Boolean(input.vatNumber),
     shareCapital: input.shareCapitalMinor !== undefined,
   };
-  return rules.company.requiredFields.filter((field) => !(present[field] ?? Boolean(input.identifiers[field])));
+  return rules.company.requiredFields.filter(
+    (field) => !(present[field] ?? Boolean(input.identifiers[field])),
+  );
 }
