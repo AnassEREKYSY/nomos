@@ -4,9 +4,9 @@ import rateLimit from "@fastify/rate-limit";
 import { HttpException, HttpStatus, VersioningType } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
 import { FastifyAdapter, type NestFastifyApplication } from "@nestjs/platform-fastify";
-import { Redis } from "ioredis";
 import { AppModule } from "./app.module.js";
 import { originCheck } from "./common/origin-check.js";
+import { createRedis } from "./common/redis.js";
 import { type Env, loadEnv } from "./config/env.js";
 
 const ONE_MEGABYTE = 1_048_576;
@@ -39,7 +39,7 @@ export async function createApp(): Promise<NestFastifyApplication> {
   });
   await app.register(cookie);
   // Limits are opt-in per route (auth routes). Counters live in Redis so they hold across API instances.
-  const rateLimitRedis = env.REDIS_URL ? new Redis(env.REDIS_URL, { maxRetriesPerRequest: 1 }) : null;
+  const rateLimitRedis = env.REDIS_URL ? createRedis(env.REDIS_URL) : null;
   await app.register(rateLimit, {
     global: false,
     // If Redis is unreachable, sign-in keeps working: the per-account lockout in Postgres still applies.

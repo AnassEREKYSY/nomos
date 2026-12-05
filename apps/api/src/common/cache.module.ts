@@ -1,7 +1,8 @@
 import { Global, Inject, Injectable, Module, type OnApplicationShutdown } from "@nestjs/common";
-import { Redis } from "ioredis";
+import { type Redis } from "ioredis";
 import { ENV } from "../config/config.module.js";
 import { type Env } from "../config/env.js";
+import { createRedis } from "./redis.js";
 
 /**
  * Small JSON cache. Redis when REDIS_URL is set (shared by every API instance), otherwise an in-process map
@@ -13,9 +14,7 @@ export class Cache implements OnApplicationShutdown {
   private readonly local = new Map<string, { value: string; expiresAt: number }>();
 
   constructor(@Inject(ENV) env: Env) {
-    this.redis = env.REDIS_URL
-      ? new Redis(env.REDIS_URL, { maxRetriesPerRequest: 1, lazyConnect: true })
-      : null;
+    this.redis = env.REDIS_URL ? createRedis(env.REDIS_URL) : null;
   }
 
   async getOrSet<T>(key: string, ttlSeconds: number, load: () => Promise<T>): Promise<T> {
