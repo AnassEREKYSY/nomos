@@ -11,6 +11,7 @@ import { type FastifyRequest } from "fastify";
 import { sirenSchema } from "@nomos/shared";
 import { ZodValidationPipe } from "../../common/zod-validation.pipe.js";
 import { SessionGuard } from "../auth/session.guard.js";
+import { hashSessionToken, SESSION_COOKIE } from "../auth/session-token.js";
 import { type CountryView, type LegalFormView, ReferenceRepository } from "./reference.repository.js";
 import { SirenClient, type SirenRecord } from "./siren.client.js";
 
@@ -44,7 +45,11 @@ export class ReferenceController {
     rateLimit: {
       max: 20,
       timeWindow: "1 minute",
-      keyGenerator: (request: FastifyRequest) => request.cookies?.nomos_session ?? request.ip,
+      // Keyed on the token's hash: the raw session token must never land in Redis.
+      keyGenerator: (request: FastifyRequest) => {
+        const token = request.cookies?.[SESSION_COOKIE];
+        return token ? hashSessionToken(token) : request.ip;
+      },
     },
   })
   async lookup(@Param("siren", new ZodValidationPipe(sirenSchema)) siren: string): Promise<SirenRecord> {

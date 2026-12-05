@@ -32,7 +32,7 @@ export class SirenClient {
   /** Only confirmed answers are cached: a timeout or an error is retried on the next request. */
   lookup(siren: string): Promise<SirenLookup> {
     return this.cache.getOrSet<SirenLookup>(
-      `siren:${siren}`,
+      `siren:v2:${siren}`,
       (result) => (result.status === "found" ? ONE_DAY : result.status === "absent" ? ONE_HOUR : 0),
       () => this.fetchRecord(siren),
     );
