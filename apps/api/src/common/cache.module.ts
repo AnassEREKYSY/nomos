@@ -13,7 +13,9 @@ export class Cache implements OnApplicationShutdown {
   private readonly local = new Map<string, { value: string; expiresAt: number }>();
 
   constructor(@Inject(ENV) env: Env) {
-    this.redis = env.REDIS_URL ? new Redis(env.REDIS_URL, { maxRetriesPerRequest: 1, lazyConnect: true }) : null;
+    this.redis = env.REDIS_URL
+      ? new Redis(env.REDIS_URL, { maxRetriesPerRequest: 1, lazyConnect: true })
+      : null;
   }
 
   async getOrSet<T>(key: string, ttlSeconds: number, load: () => Promise<T>): Promise<T> {
