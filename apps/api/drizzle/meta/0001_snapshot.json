@@ -1,6 +1,6 @@
 {
-  "id": "910eb570-3edd-4381-a495-0c7b6b6e32b5",
-  "prevId": "ffc2cd57-a6f6-4af2-a3fb-aa2516a5fd54",
+  "id": "b88654f8-7f38-401a-b10e-78b3809acce5",
+  "prevId": "949cae13-23f3-4ebc-bf93-65897c19a561",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -907,7 +907,13 @@
         }
       },
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
+      "uniqueConstraints": {
+        "clients_company_id_uq": {
+          "name": "clients_company_id_uq",
+          "columns": ["company_id", "id"],
+          "nullsNotDistinct": false
+        }
+      },
       "policies": {},
       "checkConstraints": {},
       "isRLSEnabled": false
@@ -1090,12 +1096,12 @@
           "onUpdate": "no action",
           "onDelete": "cascade"
         },
-        "invoice_lines_invoice_id_invoices_id_fk": {
-          "name": "invoice_lines_invoice_id_invoices_id_fk",
+        "invoice_lines_invoice_fk": {
+          "name": "invoice_lines_invoice_fk",
           "tableFrom": "invoice_lines",
-          "columnsFrom": ["invoice_id"],
+          "columnsFrom": ["company_id", "invoice_id"],
           "tableTo": "invoices",
-          "columnsTo": ["id"],
+          "columnsTo": ["company_id", "id"],
           "onUpdate": "no action",
           "onDelete": "cascade"
         }
@@ -1282,6 +1288,22 @@
         }
       },
       "indexes": {
+        "invoices_quote_idx": {
+          "name": "invoices_quote_idx",
+          "columns": [
+            {
+              "expression": "quote_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "with": {},
+          "method": "btree",
+          "where": "\"invoices\".\"quote_id\" IS NOT NULL",
+          "concurrently": false
+        },
         "invoices_company_number_uq": {
           "name": "invoices_company_number_uq",
           "columns": [
@@ -1378,24 +1400,6 @@
           "onUpdate": "no action",
           "onDelete": "cascade"
         },
-        "invoices_client_id_clients_id_fk": {
-          "name": "invoices_client_id_clients_id_fk",
-          "tableFrom": "invoices",
-          "columnsFrom": ["client_id"],
-          "tableTo": "clients",
-          "columnsTo": ["id"],
-          "onUpdate": "no action",
-          "onDelete": "no action"
-        },
-        "invoices_quote_id_quotes_id_fk": {
-          "name": "invoices_quote_id_quotes_id_fk",
-          "tableFrom": "invoices",
-          "columnsFrom": ["quote_id"],
-          "tableTo": "quotes",
-          "columnsTo": ["id"],
-          "onUpdate": "no action",
-          "onDelete": "no action"
-        },
         "invoices_created_by_users_id_fk": {
           "name": "invoices_created_by_users_id_fk",
           "tableFrom": "invoices",
@@ -1404,10 +1408,34 @@
           "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "set null"
+        },
+        "invoices_client_fk": {
+          "name": "invoices_client_fk",
+          "tableFrom": "invoices",
+          "columnsFrom": ["company_id", "client_id"],
+          "tableTo": "clients",
+          "columnsTo": ["company_id", "id"],
+          "onUpdate": "no action",
+          "onDelete": "no action"
+        },
+        "invoices_quote_fk": {
+          "name": "invoices_quote_fk",
+          "tableFrom": "invoices",
+          "columnsFrom": ["company_id", "quote_id"],
+          "tableTo": "quotes",
+          "columnsTo": ["company_id", "id"],
+          "onUpdate": "no action",
+          "onDelete": "no action"
         }
       },
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
+      "uniqueConstraints": {
+        "invoices_company_id_uq": {
+          "name": "invoices_company_id_uq",
+          "columns": ["company_id", "id"],
+          "nullsNotDistinct": false
+        }
+      },
       "policies": {},
       "checkConstraints": {
         "invoices_totals_ck": {
@@ -1528,15 +1556,6 @@
           "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "cascade"
-        },
-        "payments_invoice_id_invoices_id_fk": {
-          "name": "payments_invoice_id_invoices_id_fk",
-          "tableFrom": "payments",
-          "columnsFrom": ["invoice_id"],
-          "tableTo": "invoices",
-          "columnsTo": ["id"],
-          "onUpdate": "no action",
-          "onDelete": "restrict"
         },
         "payments_created_by_users_id_fk": {
           "name": "payments_created_by_users_id_fk",
@@ -1796,12 +1815,12 @@
           "onUpdate": "no action",
           "onDelete": "cascade"
         },
-        "quote_lines_quote_id_quotes_id_fk": {
-          "name": "quote_lines_quote_id_quotes_id_fk",
+        "quote_lines_quote_fk": {
+          "name": "quote_lines_quote_fk",
           "tableFrom": "quote_lines",
-          "columnsFrom": ["quote_id"],
+          "columnsFrom": ["company_id", "quote_id"],
           "tableTo": "quotes",
-          "columnsTo": ["id"],
+          "columnsTo": ["company_id", "id"],
           "onUpdate": "no action",
           "onDelete": "cascade"
         }
@@ -1967,6 +1986,21 @@
         }
       },
       "indexes": {
+        "quotes_client_idx": {
+          "name": "quotes_client_idx",
+          "columns": [
+            {
+              "expression": "client_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        },
         "quotes_company_number_uq": {
           "name": "quotes_company_number_uq",
           "columns": [
@@ -2027,15 +2061,6 @@
           "onUpdate": "no action",
           "onDelete": "cascade"
         },
-        "quotes_client_id_clients_id_fk": {
-          "name": "quotes_client_id_clients_id_fk",
-          "tableFrom": "quotes",
-          "columnsFrom": ["client_id"],
-          "tableTo": "clients",
-          "columnsTo": ["id"],
-          "onUpdate": "no action",
-          "onDelete": "no action"
-        },
         "quotes_created_by_users_id_fk": {
           "name": "quotes_created_by_users_id_fk",
           "tableFrom": "quotes",
@@ -2044,10 +2069,25 @@
           "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "set null"
+        },
+        "quotes_client_fk": {
+          "name": "quotes_client_fk",
+          "tableFrom": "quotes",
+          "columnsFrom": ["company_id", "client_id"],
+          "tableTo": "clients",
+          "columnsTo": ["company_id", "id"],
+          "onUpdate": "no action",
+          "onDelete": "no action"
         }
       },
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
+      "uniqueConstraints": {
+        "quotes_company_id_uq": {
+          "name": "quotes_company_id_uq",
+          "columns": ["company_id", "id"],
+          "nullsNotDistinct": false
+        }
+      },
       "policies": {},
       "checkConstraints": {
         "quotes_totals_ck": {

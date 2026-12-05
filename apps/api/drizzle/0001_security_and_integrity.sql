@@ -1,9 +1,9 @@
 -- Security and integrity rules that the ORM schema cannot express.
 --
 -- 1. Rule sets: no two periods of the same scope may overlap.
--- 2. Credit notes point to an invoice of the same table.
+-- 2. Credit notes point to an invoice of the same company.
 -- 3. Row-level security: a request only ever sees the rows of its own company.
--- 4. Issued invoices are immutable, audit log is append-only.
+-- 4. Invoices are born as drafts, are immutable once issued, and the audit log is append-only.
 -- 5. The application role gets the minimum privileges it needs.
 
 -- 1. Rule set periods -----------------------------------------------------------------------------
@@ -19,7 +19,8 @@ ALTER TABLE rule_sets ADD CONSTRAINT rule_sets_no_overlap_ex EXCLUDE USING gist 
 
 -- 2. Credit notes ------------------------------------------------------------------------------------
 ALTER TABLE invoices
-  ADD CONSTRAINT invoices_credited_invoice_fk FOREIGN KEY (credited_invoice_id) REFERENCES invoices(id);
+  ADD CONSTRAINT invoices_credited_invoice_fk FOREIGN KEY (company_id, credited_invoice_id)
+  REFERENCES invoices(company_id, id);
 --> statement-breakpoint
 
 -- 3. Row-level security --------------------------------------------------------------------------------
@@ -83,10 +84,18 @@ CREATE POLICY memberships_write ON memberships FOR ALL
 --> statement-breakpoint
 
 -- 4. Immutability ----------------------------------------------------------------------------------------
--- Once issued, an invoice is a legal document: only its payment status may change.
+-- An invoice is created as a draft. Once issued it is a legal document: only its payment state may change,
+-- and every other column is frozen, including any column added later (allow-list, not deny-list).
 -- Corrections go through a credit note, never through an edit.
 CREATE OR REPLACE FUNCTION invoices_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.status <> 'draft' THEN
+      RAISE EXCEPTION 'An invoice must be created as a draft' USING ERRCODE = 'integrity_constraint_violation';
+    END IF;
+    RETURN NEW;
+  END IF;
+
   IF TG_OP = 'DELETE' THEN
     IF OLD.status <> 'draft' THEN
       RAISE EXCEPTION 'Issued invoice % cannot be deleted', OLD.number USING ERRCODE = 'integrity_constraint_violation';
@@ -94,35 +103,53 @@ BEGIN
     RETURN OLD;
   END IF;
 
-  IF OLD.status <> 'draft' THEN
-    IF NEW.status = 'draft' THEN
-      RAISE EXCEPTION 'Issued invoice % cannot go back to draft', OLD.number USING ERRCODE = 'integrity_constraint_violation';
-    END IF;
-    IF (NEW.company_id, NEW.client_id, NEW.quote_id, NEW.kind, NEW.credited_invoice_id, NEW.number,
-        NEW.issue_date, NEW.due_date, NEW.currency, NEW.subtotal_minor, NEW.vat_minor, NEW.total_minor,
-        NEW.rule_set_ids, NEW.company_snapshot, NEW.client_snapshot, NEW.mentions, NEW.issued_at)
-       IS DISTINCT FROM
-       (OLD.company_id, OLD.client_id, OLD.quote_id, OLD.kind, OLD.credited_invoice_id, OLD.number,
-        OLD.issue_date, OLD.due_date, OLD.currency, OLD.subtotal_minor, OLD.vat_minor, OLD.total_minor,
-        OLD.rule_set_ids, OLD.company_snapshot, OLD.client_snapshot, OLD.mentions, OLD.issued_at) THEN
-      RAISE EXCEPTION 'Issued invoice % is immutable', OLD.number USING ERRCODE = 'integrity_constraint_violation';
-    END IF;
+  IF OLD.status = 'draft' THEN
+    RETURN NEW;
+  END IF;
+
+  IF (to_jsonb(NEW) - 'status' - 'amount_paid_minor' - 'updated_at')
+     IS DISTINCT FROM (to_jsonb(OLD) - 'status' - 'amount_paid_minor' - 'updated_at') THEN
+    RAISE EXCEPTION 'Issued invoice % is immutable', OLD.number USING ERRCODE = 'integrity_constraint_violation';
+  END IF;
+
+  -- Allowed moves once issued. A cancelled invoice is final. Paid can step back to partially paid
+  -- when a payment is removed; it can only be cancelled through a credit note, never directly.
+  IF NEW.status IS DISTINCT FROM OLD.status AND NOT (
+       (OLD.status = 'issued'         AND NEW.status IN ('partially_paid', 'paid', 'cancelled'))
+    OR (OLD.status = 'partially_paid' AND NEW.status IN ('issued', 'paid', 'cancelled'))
+    OR (OLD.status = 'paid'           AND NEW.status IN ('partially_paid', 'issued'))
+  ) THEN
+    RAISE EXCEPTION 'Invoice % cannot go from % to %', OLD.number, OLD.status, NEW.status
+      USING ERRCODE = 'integrity_constraint_violation';
   END IF;
   RETURN NEW;
 END $$;
 --> statement-breakpoint
-CREATE TRIGGER invoices_guard BEFORE UPDATE OR DELETE ON invoices FOR EACH ROW EXECUTE FUNCTION invoices_guard();
+CREATE TRIGGER invoices_guard BEFORE INSERT OR UPDATE OR DELETE ON invoices
+  FOR EACH ROW EXECUTE FUNCTION invoices_guard();
 --> statement-breakpoint
 
+-- Lines follow their invoice: they can change only while every invoice involved is a draft.
+-- On UPDATE both the old and the new parent are checked, so a line cannot be moved off an issued invoice.
+-- On DELETE a missing parent means the draft itself is being deleted (cascade), which invoices_guard allows.
 CREATE OR REPLACE FUNCTION invoice_lines_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
   parent_status invoice_status;
 BEGIN
-  SELECT status INTO parent_status FROM invoices WHERE id = COALESCE(NEW.invoice_id, OLD.invoice_id);
-  IF parent_status IS DISTINCT FROM 'draft' THEN
-    RAISE EXCEPTION 'Lines of an issued invoice cannot change' USING ERRCODE = 'integrity_constraint_violation';
+  IF TG_OP IN ('UPDATE', 'DELETE') THEN
+    SELECT status INTO parent_status FROM invoices WHERE id = OLD.invoice_id;
+    IF FOUND AND parent_status <> 'draft' THEN
+      RAISE EXCEPTION 'Lines of an issued invoice cannot change' USING ERRCODE = 'integrity_constraint_violation';
+    END IF;
   END IF;
-  RETURN COALESCE(NEW, OLD);
+  IF TG_OP IN ('INSERT', 'UPDATE') THEN
+    SELECT status INTO parent_status FROM invoices WHERE id = NEW.invoice_id;
+    IF parent_status IS DISTINCT FROM 'draft' THEN
+      RAISE EXCEPTION 'Lines of an issued invoice cannot change' USING ERRCODE = 'integrity_constraint_violation';
+    END IF;
+    RETURN NEW;
+  END IF;
+  RETURN OLD;
 END $$;
 --> statement-breakpoint
 CREATE TRIGGER invoice_lines_guard BEFORE INSERT OR UPDATE OR DELETE ON invoice_lines

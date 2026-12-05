@@ -3,6 +3,7 @@ import {
   char,
   check,
   date,
+  foreignKey,
   index,
   integer,
   jsonb,
@@ -12,6 +13,7 @@ import {
   smallint,
   text,
   timestamp,
+  unique,
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
@@ -41,7 +43,11 @@ export const clients = pgTable(
     archivedAt: timestamp("archived_at", { withTimezone: true }),
     ...timestamps,
   },
-  (t) => [index("clients_company_name_idx").on(t.companyId, t.name)],
+  (t) => [
+    index("clients_company_name_idx").on(t.companyId, t.name),
+    // Target of composite foreign keys: a row can only point to a client of its own company.
+    unique("clients_company_id_uq").on(t.companyId, t.id),
+  ],
 );
 
 export const products = pgTable(
@@ -111,9 +117,7 @@ export const quotes = pgTable(
   {
     id: id(),
     companyId: companyId(),
-    clientId: uuid("client_id")
-      .notNull()
-      .references(() => clients.id),
+    clientId: uuid("client_id").notNull(),
     number: text("number"),
     status: quoteStatus("status").notNull().default("draft"),
     issueDate: date("issue_date"),
@@ -128,6 +132,13 @@ export const quotes = pgTable(
     ...timestamps,
   },
   (t) => [
+    unique("quotes_company_id_uq").on(t.companyId, t.id),
+    foreignKey({
+      name: "quotes_client_fk",
+      columns: [t.companyId, t.clientId],
+      foreignColumns: [clients.companyId, clients.id],
+    }),
+    index("quotes_client_idx").on(t.clientId),
     uniqueIndex("quotes_company_number_uq")
       .on(t.companyId, t.number)
       .where(sql`${t.number} IS NOT NULL`),
@@ -145,12 +156,10 @@ export const invoices = pgTable(
   {
     id: id(),
     companyId: companyId(),
-    clientId: uuid("client_id")
-      .notNull()
-      .references(() => clients.id),
-    quoteId: uuid("quote_id").references(() => quotes.id),
+    clientId: uuid("client_id").notNull(),
+    quoteId: uuid("quote_id"),
     kind: invoiceKind("kind").notNull().default("standard"),
-    /** For credit notes: the invoice being corrected. */
+    /** For credit notes: the invoice being corrected (composite FK in the security migration). */
     creditedInvoiceId: uuid("credited_invoice_id"),
     /** Assigned when the invoice is issued. A draft has no number. */
     number: text("number"),
@@ -167,6 +176,20 @@ export const invoices = pgTable(
     ...timestamps,
   },
   (t) => [
+    unique("invoices_company_id_uq").on(t.companyId, t.id),
+    foreignKey({
+      name: "invoices_client_fk",
+      columns: [t.companyId, t.clientId],
+      foreignColumns: [clients.companyId, clients.id],
+    }),
+    foreignKey({
+      name: "invoices_quote_fk",
+      columns: [t.companyId, t.quoteId],
+      foreignColumns: [quotes.companyId, quotes.id],
+    }),
+    index("invoices_quote_idx")
+      .on(t.quoteId)
+      .where(sql`${t.quoteId} IS NOT NULL`),
     uniqueIndex("invoices_company_number_uq")
       .on(t.companyId, t.number)
       .where(sql`${t.number} IS NOT NULL`),
@@ -207,11 +230,14 @@ export const quoteLines = pgTable(
   "quote_lines",
   {
     ...lineColumns,
-    quoteId: uuid("quote_id")
-      .notNull()
-      .references(() => quotes.id, { onDelete: "cascade" }),
+    quoteId: uuid("quote_id").notNull(),
   },
   (t) => [
+    foreignKey({
+      name: "quote_lines_quote_fk",
+      columns: [t.companyId, t.quoteId],
+      foreignColumns: [quotes.companyId, quotes.id],
+    }).onDelete("cascade"),
     uniqueIndex("quote_lines_position_uq").on(t.quoteId, t.position),
     check("quote_lines_quantity_ck", sql`${t.quantity} > 0`),
     check(
@@ -226,11 +252,14 @@ export const invoiceLines = pgTable(
   "invoice_lines",
   {
     ...lineColumns,
-    invoiceId: uuid("invoice_id")
-      .notNull()
-      .references(() => invoices.id, { onDelete: "cascade" }),
+    invoiceId: uuid("invoice_id").notNull(),
   },
   (t) => [
+    foreignKey({
+      name: "invoice_lines_invoice_fk",
+      columns: [t.companyId, t.invoiceId],
+      foreignColumns: [invoices.companyId, invoices.id],
+    }).onDelete("cascade"),
     uniqueIndex("invoice_lines_position_uq").on(t.invoiceId, t.position),
     check("invoice_lines_quantity_ck", sql`${t.quantity} > 0`),
     check(
@@ -246,9 +275,7 @@ export const payments = pgTable(
   {
     id: id(),
     companyId: companyId(),
-    invoiceId: uuid("invoice_id")
-      .notNull()
-      .references(() => invoices.id, { onDelete: "restrict" }),
+    invoiceId: uuid("invoice_id").notNull(),
     amountMinor: money("amount_minor").notNull(),
     paidOn: date("paid_on").notNull(),
     method: paymentMethod("method").notNull(),
