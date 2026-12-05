@@ -192,26 +192,9 @@ describe.skipIf(!ownerUrl)("companies (integration)", () => {
   });
 
   it("pre-fills from the national register, and answers 404 when it has nothing", async () => {
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          results: [
-            {
-              siren: "100000009",
-              nom_raison_sociale: "STUDIO HADI",
-              siege: {
-                numero_voie: "12",
-                type_voie: "RUE",
-                libelle_voie: "DES ARTS",
-                code_postal: "75011",
-                libelle_commune: "PARIS",
-              },
-            },
-          ],
-        }),
-        { status: 200, headers: { "content-type": "application/json" } },
-      ),
-    );
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(registerAnswer("100000009", "STUDIO HADI"));
     const found = await request("GET", "/api/v1/reference/siren/100000009", alice);
     expect(found.json()).toEqual({
       siren: "100000009",
@@ -226,4 +209,39 @@ describe.skipIf(!ownerUrl)("companies (integration)", () => {
     expect(missing.statusCode).toBe(404);
     fetchMock.mockRestore();
   });
+
+  it("never remembers a register failure as an answer", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response("busy", { status: 429 }))
+      .mockResolvedValueOnce(registerAnswer("300000007", "ATELIER LUMEN"));
+    const first = await request("GET", "/api/v1/reference/siren/300000007", alice);
+    expect(first.statusCode).toBe(503);
+    const second = await request("GET", "/api/v1/reference/siren/300000007", alice);
+    expect(second.statusCode).toBe(200);
+    expect(second.json().legalName).toBe("ATELIER LUMEN");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    fetchMock.mockRestore();
+  });
 });
+
+function registerAnswer(siren: string, name: string): Response {
+  return new Response(
+    JSON.stringify({
+      results: [
+        {
+          siren,
+          nom_raison_sociale: name,
+          siege: {
+            numero_voie: "12",
+            type_voie: "RUE",
+            libelle_voie: "DES ARTS",
+            code_postal: "75011",
+            libelle_commune: "PARIS",
+          },
+        },
+      ],
+    }),
+    { status: 200, headers: { "content-type": "application/json" } },
+  );
+}

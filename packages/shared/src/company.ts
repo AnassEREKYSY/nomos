@@ -39,6 +39,9 @@ export const createCompanySchema = z.object({
   tradeName: optionalText(200),
   identifiers: z
     .record(z.string().regex(/^[a-zA-Z][a-zA-Z0-9]{0,39}$/), z.string().trim().max(100))
+    .refine((value) => Object.keys(value).length <= 10, "Too many identifiers")
+    // An empty identifier means "not provided".
+    .transform((value) => Object.fromEntries(Object.entries(value).filter(([, v]) => v !== "")))
     .default({}),
   vatNumber: optionalText(32),
   shareCapitalMinor: z.number().int().nonnegative().safe().optional(),
@@ -46,7 +49,10 @@ export const createCompanySchema = z.object({
   addressLine2: optionalText(200),
   postalCode: optionalText(20),
   city: optionalText(100),
-  email: z.email().max(254).optional(),
+  email: z
+    .union([z.literal(""), z.email().max(254)])
+    .transform((value) => (value === "" ? undefined : value))
+    .optional(),
   phone: optionalText(40),
 });
 

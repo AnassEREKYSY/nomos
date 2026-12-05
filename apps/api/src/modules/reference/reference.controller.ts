@@ -1,4 +1,13 @@
-import { Controller, Get, NotFoundException, Param, UseGuards } from "@nestjs/common";
+import {
+  Controller,
+  Get,
+  NotFoundException,
+  Param,
+  ServiceUnavailableException,
+  UseGuards,
+} from "@nestjs/common";
+import { RouteConfig } from "@nestjs/platform-fastify";
+import { type FastifyRequest } from "fastify";
 import { sirenSchema } from "@nomos/shared";
 import { ZodValidationPipe } from "../../common/zod-validation.pipe.js";
 import { SessionGuard } from "../auth/session.guard.js";
@@ -25,12 +34,25 @@ export class ReferenceController {
     return country.isAvailable ? this.reference.listLegalForms(country.code) : [];
   }
 
-  /** Signed-in users only: keeps the endpoint from becoming a free proxy to the register. */
+  /**
+   * Signed-in users only, 20 lookups a minute per session: the endpoint must not become a free proxy that
+   * burns the register's quota for everyone.
+   */
   @Get("siren/:siren")
   @UseGuards(SessionGuard)
+  @RouteConfig({
+    rateLimit: {
+      max: 20,
+      timeWindow: "1 minute",
+      keyGenerator: (request: FastifyRequest) => request.cookies?.nomos_session ?? request.ip,
+    },
+  })
   async lookup(@Param("siren", new ZodValidationPipe(sirenSchema)) siren: string): Promise<SirenRecord> {
-    const record = await this.siren.lookup(siren);
-    if (!record) throw new NotFoundException("No company found for this SIREN");
-    return record;
+    const result = await this.siren.lookup(siren);
+    if (result.status === "found") return result.record;
+    if (result.status === "absent") throw new NotFoundException("No company found for this SIREN");
+    throw new ServiceUnavailableException(
+      "The company register is not answering. Fill in the details by hand.",
+    );
   }
 }

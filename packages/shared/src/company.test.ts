@@ -39,4 +39,24 @@ describe("createCompanySchema", () => {
     });
     expect(result.success).toBe(false);
   });
+
+  it("treats empty identifiers and an empty email as not provided", () => {
+    const parsed = createCompanySchema.parse({
+      countryCode: "FR",
+      legalFormCode: "sasu",
+      legalName: "X",
+      identifiers: { siren: "", rcsCity: "Paris" },
+      email: "",
+    });
+    expect(parsed.identifiers).toEqual({ rcsCity: "Paris" });
+    expect(parsed.email).toBeUndefined();
+  });
+
+  it("refuses more than 10 identifiers", () => {
+    const identifiers = Object.fromEntries(Array.from({ length: 11 }, (_, i) => [`id${i}`, "x"]));
+    expect(
+      createCompanySchema.safeParse({ countryCode: "FR", legalFormCode: "sasu", legalName: "X", identifiers })
+        .success,
+    ).toBe(false);
+  });
 });

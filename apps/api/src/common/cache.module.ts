@@ -17,11 +17,20 @@ export class Cache implements OnApplicationShutdown {
     this.redis = env.REDIS_URL ? createRedis(env.REDIS_URL) : null;
   }
 
-  async getOrSet<T>(key: string, ttlSeconds: number, load: () => Promise<T>): Promise<T> {
+  /**
+   * Returns the cached value or loads it. `ttlSeconds` may depend on the value; 0 means "do not cache",
+   * so a temporary failure is never stored as if it were an answer.
+   */
+  async getOrSet<T>(
+    key: string,
+    ttlSeconds: number | ((value: T) => number),
+    load: () => Promise<T>,
+  ): Promise<T> {
     const hit = await this.read(key);
     if (hit !== null) return JSON.parse(hit) as T;
     const value = await load();
-    await this.write(key, JSON.stringify(value), ttlSeconds);
+    const ttl = typeof ttlSeconds === "function" ? ttlSeconds(value) : ttlSeconds;
+    if (ttl > 0) await this.write(key, JSON.stringify(value), ttl);
     return value;
   }
 

@@ -9,7 +9,7 @@
     "lint": "eslint src test",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run --exclude 'test/**/*.integration.test.ts'",
-    "test:integration": "vitest run integration",
+    "test:integration": "vitest run integration --no-file-parallelism",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "node dist/database/migrate.js",
     "db:seed": "node dist/database/seed/run.js"
