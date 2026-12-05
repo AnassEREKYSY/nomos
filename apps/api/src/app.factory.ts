@@ -24,7 +24,7 @@ function logLevels(level: Env["LOG_LEVEL"]): (typeof LEVELS)[number][] {
 export async function createApp(): Promise<NestFastifyApplication> {
   const env: Env = loadEnv();
   const app = await NestFactory.create<NestFastifyApplication>(
-    AppModule,
+    AppModule.forRoot(env),
     new FastifyAdapter({ bodyLimit: ONE_MEGABYTE, trustProxy: toFastifyTrustProxy(env.TRUST_PROXY) }),
     { logger: logLevels(env.LOG_LEVEL) },
   );

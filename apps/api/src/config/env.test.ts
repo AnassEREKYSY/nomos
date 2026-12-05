@@ -19,6 +19,14 @@ describe("loadEnv", () => {
     expect(() => loadEnv({ WEB_ORIGIN: "https://nomos.app/" })).toThrow(/slash/);
   });
 
+  it("refuses an origin with a path or query", () => {
+    expect(() => loadEnv({ WEB_ORIGIN: "https://nomos.app/app" })).toThrow(/origin only/);
+  });
+
+  it("refuses a TRUST_PROXY value that is not a hop count or an IP list", () => {
+    expect(() => loadEnv({ TRUST_PROXY: "true" })).toThrow(/TRUST_PROXY/);
+  });
+
   it("requires WEB_ORIGIN in production", () => {
     expect(() => loadEnv({ NODE_ENV: "production" })).toThrow(/WEB_ORIGIN: is required in production/);
   });

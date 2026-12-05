@@ -39,12 +39,14 @@ jobs:
           NODE_ENV: production
           WEB_ORIGIN: https://example.com
         run: |
-          node apps/api/dist/main.js &
+          node apps/api/dist/main.js > api.log 2>&1 &
           for i in $(seq 1 20); do
             curl -fsS http://127.0.0.1:4000/api/v1/health && exit 0
             sleep 1
           done
-          echo "API did not become healthy" && exit 1
+          echo "API did not become healthy"
+          cat api.log
+          exit 1
 
   audit:
     name: Dependency audit

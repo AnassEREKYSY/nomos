@@ -2,7 +2,16 @@ import { z } from "zod";
 
 const origin = z
   .url()
-  .refine((value) => !value.endsWith("/"), "must not end with a slash (CORS compares origins exactly)");
+  .refine((value) => !value.endsWith("/"), {
+    message: "must not end with a slash (CORS compares origins exactly)",
+    abort: true,
+  })
+  .refine((value) => URL.canParse(value) && new URL(value).origin === value, {
+    message: "must be an origin only: scheme, host and port",
+    abort: true,
+  });
+
+const IP_OR_CIDR = /^(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9a-f:]+)(?:\/\d{1,3})?$/i;
 
 /**
  * TRUST_PROXY tells Fastify which hops may set X-Forwarded-* headers.
@@ -17,7 +26,11 @@ const trustProxy = z
     if (trimmed === "false" || trimmed === "") return false;
     if (/^\d+$/.test(trimmed)) return Number(trimmed);
     return trimmed.split(",").map((entry) => entry.trim());
-  });
+  })
+  .refine(
+    (value) => !Array.isArray(value) || value.every((entry) => IP_OR_CIDR.test(entry)),
+    "must be false, a hop count, or a comma-separated list of IPs/CIDRs",
+  );
 
 const envSchema = z
   .object({
