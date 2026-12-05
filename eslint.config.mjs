@@ -20,6 +20,11 @@ export default tseslint.config(
     },
   },
   {
+    // Tests assert on rows they just created: a missing row is a test failure, not a case to handle.
+    files: ["**/*.test.ts"],
+    rules: { "@typescript-eslint/no-non-null-assertion": "off" },
+  },
+  {
     files: ["apps/web/**/*.{ts,tsx}"],
     languageOptions: { globals: { ...globals.browser } },
   },
