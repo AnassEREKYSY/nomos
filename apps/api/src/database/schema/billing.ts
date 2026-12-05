@@ -190,6 +190,9 @@ export const invoices = pgTable(
     index("invoices_quote_idx")
       .on(t.quoteId)
       .where(sql`${t.quoteId} IS NOT NULL`),
+    index("invoices_credited_idx")
+      .on(t.creditedInvoiceId)
+      .where(sql`${t.creditedInvoiceId} IS NOT NULL`),
     uniqueIndex("invoices_company_number_uq")
       .on(t.companyId, t.number)
       .where(sql`${t.number} IS NOT NULL`),
