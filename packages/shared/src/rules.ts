@@ -25,8 +25,13 @@ export const mentionSchema = z.object({
   appliesTo: z.array(z.enum(["quote", "invoice", "credit_note"])).min(1),
   /** Only for business clients (B2B) when true. */
   b2bOnly: z.boolean().default(false),
-  /** Set to false in a narrower scope to remove a mention inherited from a wider one. */
-  enabled: z.boolean().default(true),
+  enabled: z.literal(true).default(true),
+});
+
+/** A narrower scope removes an inherited mention by its key, without repeating its text. */
+export const disabledMentionSchema = z.object({
+  key: z.string().min(1),
+  enabled: z.literal(false),
 });
 
 export const thresholdSchema = z.object({
@@ -80,7 +85,7 @@ export const ruleSetDataSchema = z
         maxTermDays: z.number().int().min(0).max(365).nullable(),
       })
       .partial(),
-    mentions: z.array(mentionSchema),
+    mentions: z.array(z.union([disabledMentionSchema, mentionSchema])),
     thresholds: z.array(thresholdSchema),
     contributions: z.array(contributionRateSchema),
   })
@@ -88,6 +93,7 @@ export const ruleSetDataSchema = z
 
 export type RuleSetData = z.infer<typeof ruleSetDataSchema>;
 export type Mention = z.infer<typeof mentionSchema>;
+type MentionEntry = Mention | z.infer<typeof disabledMentionSchema>;
 
 export interface ResolvedRules {
   vat: { charged: boolean; rates: z.infer<typeof vatRateSchema>[]; defaultRateCode: string | null };
@@ -144,13 +150,15 @@ export function resolveRules(...layers: RuleSetData[]): ResolvedRules {
       client: { ...acc.client, ...layer.client },
       numbering: { ...acc.numbering, ...layer.numbering },
       payment: { ...acc.payment, ...layer.payment },
-      mentions: mergeByKey(acc.mentions, layer.mentions, (m) => m.key),
+      mentions: mergeByKey<MentionEntry>(acc.mentions, layer.mentions, (m) => m.key).filter(
+        (m): m is Mention => m.enabled,
+      ),
       thresholds: mergeByKey(acc.thresholds, layer.thresholds, (t) => t.key),
       contributions: mergeByKey(acc.contributions, layer.contributions, (c) => c.activity),
     }),
     emptyRules(),
   );
-  return { ...result, mentions: result.mentions.filter((m) => m.enabled) };
+  return result;
 }
 
 /** Mentions to print on a given document. */

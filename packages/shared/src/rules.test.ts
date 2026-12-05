@@ -58,9 +58,18 @@ describe("resolveRules", () => {
 
   it("lets a narrower scope disable an inherited mention", () => {
     const rules = resolveRules(country, {
-      mentions: [{ key: "recovery_fee", text: "-", appliesTo: ["invoice"], b2bOnly: true, enabled: false }],
+      mentions: [{ key: "recovery_fee", enabled: false }],
     });
     expect(rules.mentions.map((m) => m.key)).toEqual(["late_penalty"]);
+  });
+
+  it("lets an even narrower scope bring a disabled mention back", () => {
+    const rules = resolveRules(
+      country,
+      { mentions: [{ key: "recovery_fee", enabled: false }] },
+      { mentions: [{ key: "recovery_fee", text: "Back.", appliesTo: ["invoice"], b2bOnly: true }] },
+    );
+    expect(rules.mentions.find((m) => m.key === "recovery_fee")?.text).toBe("Back.");
   });
 
   it("falls back to safe defaults when a layer is empty", () => {
