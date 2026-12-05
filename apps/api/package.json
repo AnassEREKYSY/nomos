@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "dev": "node --watch --enable-source-maps dist/main.js",
+    "dev": "tsc -p tsconfig.build.json && concurrently -k -n tsc,api \"tsc -p tsconfig.build.json -w --preserveWatchOutput\" \"node --watch --enable-source-maps dist/main.js\"",
     "start": "node --enable-source-maps dist/main.js",
     "lint": "eslint src test",
     "typecheck": "tsc -p tsconfig.json --noEmit",
@@ -24,6 +24,7 @@
     "@nestjs/testing": "^12.6.3",
     "@swc/core": "^1.13.0",
     "@types/node": "^22.15.0",
+    "concurrently": "^9.2.0",
     "unplugin-swc": "^1.5.5",
     "vitest": "^5.1.2"
   }
