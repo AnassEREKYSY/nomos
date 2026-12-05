@@ -2,19 +2,26 @@
 
 Nomos writes quotes and invoices that follow the rules of a country and a company type. This page explains how the system is put together and why. Decisions with real trade-offs live in [`docs/adr`](./adr).
 
+Nomos is built in one-day sprints, so this page describes the target and marks what exists today:
+
+- **In place**: merged or in an open pull request, with tests.
+- **Planned (Sprint N)**: designed, not built yet.
+
 ## The system at a glance
+
+Solid lines exist today, dashed lines are planned.
 
 ```mermaid
 flowchart LR
-  user([Browser]) -->|HTTPS| nginx[Nginx<br/>TLS, rate limits]
-  nginx -->|/| web[Web<br/>Next.js]
-  nginx -->|/api| api[API<br/>NestJS on Fastify]
-  web -->|server-side calls| api
+  user([Browser]) -.->|HTTPS| nginx[Nginx<br/>TLS, rate limits]
+  nginx -.->|/| web[Web<br/>Next.js]
+  nginx -.->|/api| api[API<br/>NestJS on Fastify]
+  web -.->|server-side calls| api
   api --> pg[(PostgreSQL<br/>row-level security)]
-  api --> redis[(Redis<br/>cache, sessions, queues)]
-  worker[Worker<br/>BullMQ jobs] --> redis
-  worker --> pg
-  worker -->|SMTP / API| mail[Email provider]
+  api -.-> redis[(Redis<br/>cache, sessions, queues)]
+  worker[Worker<br/>BullMQ jobs] -.-> redis
+  worker -.-> pg
+  worker -.->|SMTP / API| mail[Email provider]
 ```
 
 | Part                                                    | Job                                                                                                 | Never does                                           |
@@ -27,6 +34,8 @@ flowchart LR
 | **Shared** (`packages/shared`)                          | Zod schemas, money and numbering helpers, the rules engine contract. Used by web and API.           | Import anything from an app.                         |
 
 ## Inside the API
+
+_Planned layout (Sprint 1 onward). Today the API has `config/`, `database/` and a health check._
 
 The API is split by business area, not by technical layer. Each module owns its routes, its use cases and its data access, and talks to other modules through their public service only.
 
@@ -66,7 +75,7 @@ country (France)  →  region (none in France)  →  company type (SASU)
 
 Each scope is a row in `rule_sets` with a validity period. A narrower scope only declares what differs: the SASU row lists the extra required company fields, the micro-entrepreneur row switches VAT off and adds the `art. 293 B du CGI` mention. `resolveRules()` in `packages/shared` does the merge and is covered by unit tests.
 
-- **Adding a country** = inserting rows. No code change.
+- **Adding a country** = inserting rows. No application code change. Today rule sets are seeded from `seed/france.ts`, so a new country ships with a deploy; an admin write path that validates rule sets is planned.
 - **A yearly update** = closing the current period (`valid_to`) and inserting a new one. Old periods are never edited, and the database refuses overlapping periods.
 - **An issued document** stores the ids of the rule sets it used and the mentions exactly as printed, so it never changes when the rules do.
 
@@ -89,16 +98,16 @@ Security is layered so that one mistake does not expose data.
 
 - **Money** is an integer number of minor units (cents) everywhere: database, API, JSON. Never floats.
 - **Rates** (VAT, discounts, contributions) are integer basis points: 2000 = 20 %.
-- **Document numbers** come from a gapless sequence taken inside the transaction that issues the document. A rollback returns the number, concurrent issuers wait for each other.
-- **Dates** that are legal facts (issue date, due date) are `date`; events (issued at, paid at) are `timestamptz`.
+- **Document numbers** come from a gapless sequence (`nextSequenceValue`) that the API takes inside the transaction that issues the document. A rollback returns the number, concurrent issuers wait for each other. The database guarantees a number is unique per company.
+- **Dates** that are legal facts (issue date, due date, the day a payment was received) are `date`; system events (issued at, created at) are `timestamptz`.
 
 ## Performance
 
-- Every tenant table is indexed by `company_id` first, matching every query's filter.
-- Rule sets change a few times a year: they are cached in Redis and invalidated on write.
-- Dashboard figures are computed in SQL and cached for a short time per company.
-- PDFs and emails are produced by the worker, so the API answers fast.
-- Load tests (k6) run against the main paths before each release.
+- Every tenant query path is indexed: lists by company (status, due date, issue date, name), lines by their parent, payments by invoice. _In place._
+- Rule sets change a few times a year: they will be cached in Redis and invalidated on write. _Planned (Sprint 1)._
+- Dashboard figures computed in SQL and cached briefly per company. _Planned (Sprint 4)._
+- PDFs and emails produced by the worker, so the API answers fast. _Planned (Sprint 4)._
+- Load tests (k6) against the main paths before release. _Planned (Sprint 5)._
 
 ## Testing
 
@@ -113,5 +122,7 @@ Security is layered so that one mistake does not expose data.
 Every pull request runs lint, type checks, all automated tests, a build, a smoke test of the compiled API, a dependency audit and a secret scan.
 
 ## Delivery
+
+_Planned (Sprint 5)._
 
 Each app ships as its own Docker image. Docker Compose runs Nginx, web, API, worker, PostgreSQL and Redis on the VPS. GitHub Actions builds the images on every merge to `main`, runs migrations with the owner role, then restarts the services. Deploy credentials live in GitHub Secrets only.

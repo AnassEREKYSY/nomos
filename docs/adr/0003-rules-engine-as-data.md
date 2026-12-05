@@ -15,10 +15,10 @@ Legal mentions, VAT treatment, numbering and thresholds differ by country and by
 
 ## Why
 
-- A new country or a yearly change is a data change, reviewed like code but deployed without a release.
+- A new country or a yearly change is a data change, not an application change. Today rule sets are seeded from code (`seed/france.ts`), so they ship with a deploy. An admin write path that validates rule sets, so changes no longer need a release, is planned.
 - History is preserved: an invoice from 2026 still shows 2026 rules in 2027.
 
 ## Trade-offs
 
-- JSON is only as safe as its validation: rule sets are parsed with the Zod schema on read and on write.
+- JSON is only as safe as its validation. Today `resolveRules()` parses every layer with the Zod schema on read; validation on write comes with the admin write path.
 - Every value needs an official source, stored in `sources`, and someone has to check them each year.

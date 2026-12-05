@@ -9,8 +9,10 @@ Every company's quotes, invoices and clients must stay invisible to every other 
 ## Decision
 
 - Every tenant table carries `company_id` and has a row-level security policy on it, forced even for the table owner.
-- The API connects with a restricted role (`nomos_app`) and sets `app.company_id` and `app.user_id` per transaction with `set_config(..., true)`.
+- The API logs in as its own role, member of the restricted group role `nomos_app`, and sets `app.company_id` and `app.user_id` per transaction with `set_config(..., true)`.
 - Parent tables have `UNIQUE (company_id, id)`, and every reference is a composite foreign key, so a row cannot point at another company's row even when the id is known.
+
+Deliberately not tenant-scoped: the reference tables (`countries`, `regions`, `legal_forms`, `rule_sets`, read-only for the app) and `users` (sign-in happens before any tenant exists; direct access to password hashes will move behind a `SECURITY DEFINER` function in Sprint 1).
 
 ## Why
 
