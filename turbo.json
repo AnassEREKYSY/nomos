@@ -8,7 +8,10 @@
     "TRUST_PROXY",
     "LOG_LEVEL",
     "DATABASE_URL",
-    "DATABASE_MIGRATION_URL"
+    "DATABASE_MIGRATION_URL",
+    "REDIS_URL",
+    "SESSION_TTL_DAYS",
+    "SESSION_IDLE_DAYS"
   ],
   "tasks": {
     "build": {

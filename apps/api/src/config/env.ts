@@ -49,13 +49,25 @@ const envSchema = z
     WEB_ORIGIN: origin.optional(),
     TRUST_PROXY: trustProxy,
     LOG_LEVEL: z.enum(["error", "warn", "log", "debug", "verbose"]).default("log"),
+    DATABASE_URL: z.string().optional(),
+    /** Optional in development and tests (rate limits then live in memory), required in production. */
+    REDIS_URL: z.string().optional(),
+    SESSION_TTL_DAYS: z.coerce.number().int().min(1).max(90).default(30),
+    /** A session unused for this many days ends, whatever its absolute expiry. */
+    SESSION_IDLE_DAYS: z.coerce.number().int().min(1).max(30).default(7),
   })
   .transform((env, ctx) => {
-    if (!env.WEB_ORIGIN && env.NODE_ENV === "production") {
-      ctx.addIssue({ code: "custom", path: ["WEB_ORIGIN"], message: "is required in production" });
-      return z.NEVER;
+    if (env.NODE_ENV === "production") {
+      for (const key of ["WEB_ORIGIN", "DATABASE_URL", "REDIS_URL"] as const) {
+        if (!env[key]) ctx.addIssue({ code: "custom", path: [key], message: "is required in production" });
+      }
+      if (!env.WEB_ORIGIN || !env.DATABASE_URL || !env.REDIS_URL) return z.NEVER;
     }
-    return { ...env, WEB_ORIGIN: env.WEB_ORIGIN ?? "http://localhost:3000" };
+    return {
+      ...env,
+      WEB_ORIGIN: env.WEB_ORIGIN ?? "http://localhost:3000",
+      DATABASE_URL: env.DATABASE_URL ?? "postgres://nomos_api@127.0.0.1:5432/nomos",
+    };
   });
 
 export type Env = z.infer<typeof envSchema>;
