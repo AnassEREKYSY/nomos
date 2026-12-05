@@ -31,8 +31,8 @@ export default async function InvoicesPage({
       </div>
       {missingNames.length > 0 ? (
         <div role="status" className={notice.notice}>
-          <strong>A few legal details are still missing:</strong> {missingNames.join(", ")}. You'll need them
-          before your first invoice; you can add them from your company settings.
+          <strong>A few legal details are still missing:</strong> {missingNames.join(", ")}. Nomos will ask
+          for them before your first invoice.
         </div>
       ) : null}
       <div className={styles.empty}>
