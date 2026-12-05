@@ -38,12 +38,20 @@ export class SirenClient {
           siren?: string;
           nom_raison_sociale?: string;
           nom_complet?: string;
-          siege?: { numero_voie?: string; type_voie?: string; libelle_voie?: string; code_postal?: string; libelle_commune?: string };
+          siege?: {
+            numero_voie?: string;
+            type_voie?: string;
+            libelle_voie?: string;
+            code_postal?: string;
+            libelle_commune?: string;
+          };
         }[];
       };
       const hit = body.results?.find((result) => result.siren === siren);
       if (!hit) return null;
-      const street = [hit.siege?.numero_voie, hit.siege?.type_voie, hit.siege?.libelle_voie].filter(Boolean).join(" ");
+      const street = [hit.siege?.numero_voie, hit.siege?.type_voie, hit.siege?.libelle_voie]
+        .filter(Boolean)
+        .join(" ");
       return {
         siren,
         legalName: hit.nom_raison_sociale ?? hit.nom_complet ?? "",
