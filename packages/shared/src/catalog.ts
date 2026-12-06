@@ -12,7 +12,10 @@ const optionalText = (max: number) =>
     .optional();
 
 const optionalEmail = z
-  .union([z.literal(""), z.email().max(254)])
+  .preprocess(
+    (value) => (typeof value === "string" ? value.trim() : value),
+    z.union([z.literal(""), z.email().max(254)]),
+  )
   .transform((value) => (value === "" ? null : value))
   .nullable()
   .optional();
@@ -31,6 +34,8 @@ const clientFields = {
   city: optionalText(100),
   addressCountryCode: z
     .string()
+    .trim()
+    .toUpperCase()
     .regex(/^[A-Z]{2}$/, "Use a 2-letter country code")
     .nullable()
     .optional(),
@@ -120,7 +125,8 @@ export const listQuerySchema = z.object({
     .transform((value) => value === "true")
     .default(false),
   limit: z.coerce.number().int().min(1).max(LIST_LIMIT_MAX).default(50),
-  cursor: z.string().max(400).optional(),
+  /** Opaque. A 200-character name of accents or quotes takes ~800 UTF-8 bytes, more once JSON-escaped. */
+  cursor: z.string().max(2048).optional(),
 });
 
 export type ListQuery = z.infer<typeof listQuerySchema>;
