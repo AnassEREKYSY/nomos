@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  boolean,
   char,
   check,
   date,
@@ -117,6 +118,8 @@ const snapshots = {
   clientSnapshot: jsonb("client_snapshot").$type<Record<string, unknown>>(),
   /** Legal mentions exactly as printed. */
   mentions: jsonb("mentions").$type<{ key: string; text: string }[]>().notNull().default([]),
+  /** Whether VAT was charged, frozen when the document is issued or sent. Null while it is a draft. */
+  vatCharged: boolean("vat_charged"),
 };
 
 export const quotes = pgTable(
@@ -153,6 +156,10 @@ export const quotes = pgTable(
       .where(sql`${t.number} IS NOT NULL`),
     index("quotes_company_status_idx").on(t.companyId, t.status, t.issueDate),
     check("quotes_totals_ck", sql`${t.subtotalMinor} >= 0 AND ${t.vatMinor} >= 0 AND ${t.totalMinor} >= 0`),
+    check(
+      "quotes_sent_ck",
+      sql`${t.status} = 'draft' OR (${t.number} IS NOT NULL AND ${t.issueDate} IS NOT NULL AND ${t.sentAt} IS NOT NULL AND ${t.validUntil} IS NOT NULL AND ${t.vatCharged} IS NOT NULL)`,
+    ),
     check(
       "quotes_validity_ck",
       sql`${t.validUntil} IS NULL OR ${t.issueDate} IS NULL OR ${t.validUntil} >= ${t.issueDate}`,
@@ -198,7 +205,8 @@ export const invoices = pgTable(
       columns: [t.companyId, t.quoteId],
       foreignColumns: [quotes.companyId, quotes.id],
     }),
-    index("invoices_quote_idx")
+    // One invoice per quote.
+    uniqueIndex("invoices_quote_uq")
       .on(t.quoteId)
       .where(sql`${t.quoteId} IS NOT NULL`),
     index("invoices_credited_idx")
@@ -220,6 +228,7 @@ export const invoices = pgTable(
       "invoices_issued_ck",
       sql`${t.status} = 'draft' OR (${t.number} IS NOT NULL AND ${t.issueDate} IS NOT NULL AND ${t.issuedAt} IS NOT NULL)`,
     ),
+    check("invoices_vat_regime_ck", sql`${t.status} = 'draft' OR ${t.vatCharged} IS NOT NULL`),
     check("invoices_credit_note_ck", sql`(${t.kind} = 'credit_note') = (${t.creditedInvoiceId} IS NOT NULL)`),
   ],
 );

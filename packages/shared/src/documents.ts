@@ -197,13 +197,25 @@ export type InvoiceStatus = (typeof invoiceStatuses)[number];
 export const quoteStatuses = ["draft", "sent", "accepted", "refused", "expired"] as const;
 export type QuoteStatus = (typeof quoteStatuses)[number];
 
-export const documentListQuerySchema = z.object({
-  status: z.string().max(20).optional(),
-  q: z.string().trim().max(100).optional(),
-  limit: z.coerce.number().int().min(1).max(100).default(50),
-  cursor: z.string().max(400).optional(),
-});
-export type DocumentListQuery = z.infer<typeof documentListQuerySchema>;
+/** List query: comma-separated statuses, each one checked, so an unknown value is a 400 and never reaches SQL. */
+function listQuery<S extends string>(statuses: readonly S[]) {
+  return z.object({
+    status: z
+      .string()
+      .max(100)
+      .optional()
+      .transform((value) => (value ? value.split(",").filter(Boolean) : []))
+      .pipe(z.array(z.enum(statuses as unknown as [S, ...S[]]))),
+    q: z.string().trim().max(100).optional(),
+    limit: z.coerce.number().int().min(1).max(100).default(50),
+    cursor: z.string().max(400).optional(),
+  });
+}
+
+export const invoiceListQuerySchema = listQuery(invoiceStatuses);
+export const quoteListQuerySchema = listQuery(quoteStatuses);
+export type InvoiceListQuery = z.infer<typeof invoiceListQuerySchema>;
+export type QuoteListQuery = z.infer<typeof quoteListQuerySchema>;
 
 export interface DocumentLine extends LineAmounts {
   id: string;

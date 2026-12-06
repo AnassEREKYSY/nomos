@@ -1,5 +1,5 @@
 {
-  "id": "025c71b1-0c1d-40d8-afec-2545db59195a",
+  "id": "eb964c84-63ab-4cb0-ae0e-4a5d68542b3e",
   "prevId": "889a9075-9004-4ab7-a18f-9ba7d9ccf80a",
   "version": "7",
   "dialect": "postgresql",
@@ -36,8 +36,7 @@
           "name": "time_zone",
           "type": "text",
           "primaryKey": false,
-          "notNull": true,
-          "default": "'UTC'"
+          "notNull": true
         },
         "has_regions": {
           "name": "has_regions",
@@ -1479,6 +1478,12 @@
           "notNull": true,
           "default": "'[]'::jsonb"
         },
+        "vat_charged": {
+          "name": "vat_charged",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": false
+        },
         "created_by": {
           "name": "created_by",
           "type": "uuid",
@@ -1507,8 +1512,8 @@
         }
       },
       "indexes": {
-        "invoices_quote_idx": {
-          "name": "invoices_quote_idx",
+        "invoices_quote_uq": {
+          "name": "invoices_quote_uq",
           "columns": [
             {
               "expression": "quote_id",
@@ -1517,7 +1522,7 @@
               "nulls": "last"
             }
           ],
-          "isUnique": false,
+          "isUnique": true,
           "where": "\"invoices\".\"quote_id\" IS NOT NULL",
           "concurrently": false,
           "method": "btree",
@@ -1711,6 +1716,10 @@
         "invoices_issued_ck": {
           "name": "invoices_issued_ck",
           "value": "\"invoices\".\"status\" = 'draft' OR (\"invoices\".\"number\" IS NOT NULL AND \"invoices\".\"issue_date\" IS NOT NULL AND \"invoices\".\"issued_at\" IS NOT NULL)"
+        },
+        "invoices_vat_regime_ck": {
+          "name": "invoices_vat_regime_ck",
+          "value": "\"invoices\".\"status\" = 'draft' OR \"invoices\".\"vat_charged\" IS NOT NULL"
         },
         "invoices_credit_note_ck": {
           "name": "invoices_credit_note_ck",
@@ -2286,6 +2295,12 @@
           "notNull": true,
           "default": "'[]'::jsonb"
         },
+        "vat_charged": {
+          "name": "vat_charged",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": false
+        },
         "created_by": {
           "name": "created_by",
           "type": "uuid",
@@ -2438,6 +2453,10 @@
         "quotes_totals_ck": {
           "name": "quotes_totals_ck",
           "value": "\"quotes\".\"subtotal_minor\" >= 0 AND \"quotes\".\"vat_minor\" >= 0 AND \"quotes\".\"total_minor\" >= 0"
+        },
+        "quotes_sent_ck": {
+          "name": "quotes_sent_ck",
+          "value": "\"quotes\".\"status\" = 'draft' OR (\"quotes\".\"number\" IS NOT NULL AND \"quotes\".\"issue_date\" IS NOT NULL AND \"quotes\".\"sent_at\" IS NOT NULL AND \"quotes\".\"valid_until\" IS NOT NULL AND \"quotes\".\"vat_charged\" IS NOT NULL)"
         },
         "quotes_validity_ck": {
           "name": "quotes_validity_ck",

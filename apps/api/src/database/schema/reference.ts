@@ -27,7 +27,7 @@ export const countries = pgTable("countries", {
   defaultCurrency: char("default_currency", { length: 3 }).notNull(),
   defaultLocale: text("default_locale").notNull(),
   /** IANA zone that decides a document's legal date, e.g. "Europe/Paris". */
-  timeZone: text("time_zone").notNull().default("UTC"),
+  timeZone: text("time_zone").notNull(),
   hasRegions: boolean("has_regions").notNull().default(false),
   /** false = listed in the UI as "coming soon". */
   isAvailable: boolean("is_available").notNull().default(false),

@@ -1,6 +1,14 @@
-ALTER TABLE "countries" ADD COLUMN "time_zone" text DEFAULT 'UTC' NOT NULL;--> statement-breakpoint
+DROP INDEX "invoices_quote_idx";--> statement-breakpoint
+-- Added empty, filled below, then required: no country may fall back to UTC legal dates by accident.
+ALTER TABLE "countries" ADD COLUMN "time_zone" text;--> statement-breakpoint
 ALTER TABLE "invoices" ADD COLUMN "payment_term_days" smallint;--> statement-breakpoint
+ALTER TABLE "invoices" ADD COLUMN "vat_charged" boolean;--> statement-breakpoint
 ALTER TABLE "quotes" ADD COLUMN "validity_days" smallint;--> statement-breakpoint
+ALTER TABLE "quotes" ADD COLUMN "vat_charged" boolean;--> statement-breakpoint
+CREATE UNIQUE INDEX "invoices_quote_uq" ON "invoices" USING btree ("quote_id") WHERE "invoices"."quote_id" IS NOT NULL;--> statement-breakpoint
+ALTER TABLE "invoices" ADD CONSTRAINT "invoices_vat_regime_ck" CHECK ("invoices"."status" = 'draft' OR "invoices"."vat_charged" IS NOT NULL);--> statement-breakpoint
+ALTER TABLE "quotes" ADD CONSTRAINT "quotes_sent_ck" CHECK ("quotes"."status" = 'draft' OR ("quotes"."number" IS NOT NULL AND "quotes"."issue_date" IS NOT NULL AND "quotes"."sent_at" IS NOT NULL AND "quotes"."valid_until" IS NOT NULL AND "quotes"."vat_charged" IS NOT NULL));
+--> statement-breakpoint
 -- Countries already seeded get their legal time zone; the seed only inserts missing rows.
 UPDATE countries SET time_zone = CASE code
   WHEN 'FR' THEN 'Europe/Paris'
@@ -8,6 +16,8 @@ UPDATE countries SET time_zone = CASE code
   WHEN 'MA' THEN 'Africa/Casablanca'
   WHEN 'US' THEN 'America/New_York'
   ELSE time_zone END;
+--> statement-breakpoint
+ALTER TABLE countries ALTER COLUMN time_zone SET NOT NULL;
 --> statement-breakpoint
 ALTER TABLE invoices ADD CONSTRAINT invoices_term_ck CHECK (payment_term_days IS NULL OR payment_term_days BETWEEN 0 AND 365);
 --> statement-breakpoint
