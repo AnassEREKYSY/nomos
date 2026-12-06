@@ -122,3 +122,76 @@ test("keeps the company's legal details in settings", async ({ page, baseURL }) 
   await page.reload();
   await expect(page.getByLabel("SIREN", { exact: true })).toHaveValue("100000009");
 });
+
+test("a slow save never leaves older lines on the server, and issuing waits for the last one", async ({
+  page,
+  baseURL,
+}) => {
+  const companyId = await signUpWithCompany(page, baseURL);
+  await completeProfile(page, baseURL, companyId);
+  await addClient(page, baseURL, companyId, "Atelier Martin SARL");
+  await page.goto("/invoices");
+  await page.getByRole("button", { name: "Create an invoice" }).click();
+  await page.getByRole("button", { name: /Atelier Martin SARL/ }).click();
+  await expect(page.getByRole("heading", { name: "Draft invoice" })).toBeVisible();
+
+  // The second save is held for 3 seconds on the way to the server, as on a bad connection.
+  let puts = 0;
+  await page.route(/\/api\/v1\/companies\/[^/]+\/invoices\/[^/]+$/, async (route) => {
+    if (route.request().method() !== "PUT") return route.continue();
+    puts += 1;
+    if (puts === 2) await new Promise((resolve) => setTimeout(resolve, 3_000));
+    return route.continue();
+  });
+
+  await page.getByRole("button", { name: "+ Add a line" }).click();
+  await page.getByLabel("Line 1 unit price").fill("100");
+  const description = page.getByLabel("Line 1 description");
+  for (const text of ["A", "B-old", "C-latest"]) {
+    await description.fill(text);
+    await page.waitForTimeout(1_200);
+  }
+  // Wait until the screen says Saved and the held save has landed: the server must hold the last version.
+  await expect(page.getByRole("status").filter({ hasText: /^Saved$/ })).toBeVisible({ timeout: 10_000 });
+  await page.waitForTimeout(3_500);
+  await expect(page.getByRole("status").filter({ hasText: /^Saved$/ })).toBeVisible();
+  const onServer = await page.request.get(
+    `/api/v1${new URL(page.url()).pathname.replace("/invoices/", `/companies/${companyId}/invoices/`)}`,
+  );
+  expect(
+    ((await onServer.json()) as { lines: { description: string }[] }).lines.map((l) => l.description),
+  ).toEqual(["C-latest"]);
+
+  await page.getByRole("button", { name: "Issue invoice" }).click();
+  await expect(page.getByRole("heading", { name: /Facture F-/ })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByLabel("Document", { exact: true })).toContainText("C-latest");
+  await expect(page.getByLabel("Document", { exact: true })).not.toContainText("B-old");
+  // The slow path really ran: the held save, then one more with what was typed meanwhile.
+  expect(puts).toBeGreaterThanOrEqual(3);
+});
+
+test("says which line is wrong, next to it, and tells screen readers", async ({ page, baseURL }) => {
+  const companyId = await signUpWithCompany(page, baseURL);
+  await addClient(page, baseURL, companyId, "Atelier Martin SARL");
+  await page.goto("/invoices");
+  await page.getByRole("button", { name: "Create an invoice" }).click();
+  await page.getByRole("button", { name: /Atelier Martin SARL/ }).click();
+
+  await page.getByRole("button", { name: "+ Add a line" }).click();
+  await page.getByLabel("Line 1 unit price").fill("100");
+  await page.getByRole("button", { name: "Issue invoice" }).click();
+
+  const summary = page.getByRole("alert").filter({ hasText: "Some lines are incomplete" });
+  await expect(summary).toBeFocused();
+  const descriptionInput = page.getByLabel("Line 1 description");
+  await expect(descriptionInput).toHaveAttribute("aria-invalid", "true");
+  await expect(descriptionInput).toHaveAccessibleDescription("Describe the line");
+
+  // An amount the API refuses comes back on the line it belongs to.
+  await descriptionInput.fill("Huge");
+  await page.getByLabel("Line 1 quantity").fill("200000");
+  await page.getByLabel("Line 1 unit price").fill("9 999 999");
+  await expect(page.getByLabel("Line 1 unit price")).toHaveAccessibleDescription(/too high/, {
+    timeout: 5_000,
+  });
+});
