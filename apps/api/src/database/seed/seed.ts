@@ -20,6 +20,7 @@ export async function seedReferenceData(db: Database): Promise<void> {
           name: "France",
           defaultCurrency: "EUR",
           defaultLocale: "fr-FR",
+          timeZone: "Europe/Paris",
           hasRegions: false,
           isAvailable: true,
         },

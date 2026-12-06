@@ -43,6 +43,13 @@
       "when": 1796564268800,
       "tag": "0005_catalog_search",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796575146790,
+      "tag": "0006_documents",
+      "breakpoints": true
     }
   ]
 }

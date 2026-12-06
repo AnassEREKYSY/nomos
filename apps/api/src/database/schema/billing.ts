@@ -129,6 +129,8 @@ export const quotes = pgTable(
     status: quoteStatus("status").notNull().default("draft"),
     issueDate: date("issue_date"),
     validUntil: date("valid_until"),
+    /** Chosen on the draft; validUntil is computed from it when the quote is sent. */
+    validityDays: smallint("validity_days"),
     currency: char("currency", { length: 3 }).notNull(),
     ...totals,
     notes: text("notes"),
@@ -173,6 +175,8 @@ export const invoices = pgTable(
     status: invoiceStatus("status").notNull().default("draft"),
     issueDate: date("issue_date"),
     dueDate: date("due_date"),
+    /** Chosen on the draft; dueDate is computed from it when the invoice is issued. */
+    paymentTermDays: smallint("payment_term_days"),
     currency: char("currency", { length: 3 }).notNull(),
     ...totals,
     amountPaidMinor: money("amount_paid_minor").notNull().default(0),
