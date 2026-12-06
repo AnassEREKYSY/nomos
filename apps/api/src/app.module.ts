@@ -5,7 +5,9 @@ import { type Env } from "./config/env.js";
 import { DatabaseModule } from "./database/database.module.js";
 import { HealthModule } from "./health/health.module.js";
 import { AuthModule } from "./modules/auth/auth.module.js";
+import { ClientsModule } from "./modules/clients/clients.module.js";
 import { CompaniesModule } from "./modules/companies/companies.module.js";
+import { ProductsModule } from "./modules/products/products.module.js";
 import { ReferenceModule } from "./modules/reference/reference.module.js";
 
 @Module({})
@@ -21,6 +23,8 @@ export class AppModule {
         AuthModule,
         ReferenceModule,
         CompaniesModule,
+        ClientsModule,
+        ProductsModule,
       ],
     };
   }
