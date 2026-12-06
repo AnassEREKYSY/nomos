@@ -96,5 +96,7 @@ export interface CompanySummary {
   legalFormName: string;
   /** ISO 4217 code every amount of the company is in, e.g. "EUR". */
   currency: string;
+  /** The country's legal time zone: "today" on a document is today there. */
+  timeZone: string;
   role: "owner" | "admin" | "member";
 }

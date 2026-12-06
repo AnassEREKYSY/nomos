@@ -4,7 +4,7 @@ import { and, asc, eq } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { type DatabaseHandle, withTenant } from "../../database/client.js";
 import { DATABASE } from "../../database/database.module.js";
-import { companies, legalForms, memberships } from "../../database/schema/index.js";
+import { companies, countries, legalForms, memberships } from "../../database/schema/index.js";
 
 export interface CompanyRecord {
   id: string;
@@ -65,11 +65,13 @@ export class CompaniesRepository {
           legalFormCode: legalForms.code,
           legalFormName: legalForms.shortName,
           currency: companies.currency,
+          timeZone: countries.timeZone,
           role: memberships.role,
         })
         .from(memberships)
         .innerJoin(companies, eq(companies.id, memberships.companyId))
         .innerJoin(legalForms, eq(legalForms.id, companies.legalFormId))
+        .innerJoin(countries, eq(countries.code, companies.countryCode))
         .where(eq(memberships.userId, userId))
         .orderBy(asc(companies.legalName)),
     );
