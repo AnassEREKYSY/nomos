@@ -71,11 +71,11 @@ apps/api/src/
   common/          guards, filters, interceptors shared by all modules
 ```
 
-Inside a module, code follows the same three steps:
+Inside a module, code follows the same steps:
 
 1. **Controller**: parses and validates the request with a Zod schema, nothing else.
-2. **Service**: the use case. Checks permissions, applies business rules, opens one tenant-scoped transaction.
-3. **Repository**: the only place that writes SQL (through Drizzle) for that module.
+2. **Service**, when the module has a use case (sign-up, onboarding, rules in force): checks permissions, applies business rules, orchestrates. Plain record keeping (clients, products) goes from controller to repository.
+3. **Repository**: the only place that writes SQL (through Drizzle) for that module, always in a tenant-scoped transaction.
 
 This keeps every rule in one place, makes services testable with a fake repository, and lets a module be replaced without touching the others.
 
