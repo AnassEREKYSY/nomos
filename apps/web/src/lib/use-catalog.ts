@@ -61,28 +61,39 @@ export function useCatalog<T extends Item>(
   }, [url]);
 
   async function loadMore() {
-    if (!nextCursor) return;
-    const id = request.current;
+    if (!nextCursor || loading) return;
+    // Its own token: a search typed meanwhile makes this answer stale, and it then changes nothing.
+    const id = ++request.current;
     setLoading(true);
     try {
       const page = await api<Page<T>>(url(nextCursor));
       if (id !== request.current) return;
-      setItems((current) => [...current, ...page.items]);
+      setItems((current) => {
+        const known = new Set(current.map((c) => c.id));
+        return [...current, ...page.items.filter((c) => !known.has(c.id))];
+      });
       setNextCursor(page.nextCursor);
     } catch (caught) {
+      if (id !== request.current) return;
       setError(caught instanceof ApiError ? caught.message : "We couldn't load more.");
     } finally {
-      setLoading(false);
+      if (id === request.current) setLoading(false);
     }
   }
 
-  /** After a save: update the row in place, add a new one, or drop it if it moved to the other tab. */
+  /**
+   * After a save: update the row in place, or drop it if it moved to the other tab. A new row is only added when
+   * every row is already loaded and it matches the search; otherwise it comes with the page it belongs to.
+   */
   function upsert(item: T) {
     setItems((current) => {
       const belongs = item.archived === archived;
       const index = current.findIndex((c) => c.id === item.id);
       if (index === -1) {
-        return belongs ? [...current, item].sort((a, b) => a.name.localeCompare(b.name)) : current;
+        const matches = item.name.toLowerCase().includes(query.trim().toLowerCase());
+        return belongs && matches && nextCursor === null
+          ? [...current, item].sort((a, b) => a.name.localeCompare(b.name))
+          : current;
       }
       if (!belongs) return current.filter((c) => c.id !== item.id);
       const copy = current.slice();

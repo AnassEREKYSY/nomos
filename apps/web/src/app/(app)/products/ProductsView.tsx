@@ -35,6 +35,16 @@ export function ProductsView({
           <h1 className={page.title}>Products & services</h1>
         </div>
 
+        {/* The tabs stay reachable even with no active item, so archived ones can always be restored. */}
+        <ListToolbar
+          searchLabel="Search products"
+          query={list.query}
+          onQuery={list.setQuery}
+          archived={list.archived}
+          onArchived={list.setArchived}
+          addLabel="New item"
+          onAdd={() => setSelection({ mode: "new" })}
+        />
         {nothingAtAll && !list.error ? (
           <div className={page.empty}>
             <h2 className={page.emptyTitle}>What do you sell?</h2>
@@ -48,15 +58,6 @@ export function ProductsView({
           </div>
         ) : (
           <>
-            <ListToolbar
-              searchLabel="Search products"
-              query={list.query}
-              onQuery={list.setQuery}
-              archived={list.archived}
-              onArchived={list.setArchived}
-              addLabel="New item"
-              onAdd={() => setSelection({ mode: "new" })}
-            />
             {list.error ? (
               <p role="alert" className={styles.error}>
                 {list.error}
@@ -84,7 +85,7 @@ export function ProductsView({
                   {list.items.map((product) => (
                     <tr
                       key={product.id}
-                      aria-selected={product.id === selectedId}
+                      aria-current={product.id === selectedId ? "true" : undefined}
                       onClick={() => setSelection({ mode: "edit", product })}
                     >
                       <td>

@@ -50,9 +50,27 @@ function toDraft(client: Client | null, country: string): Draft {
     addressLine2: client?.addressLine2 ?? "",
     postalCode: client?.postalCode ?? "",
     city: client?.city ?? "",
-    addressCountryCode: client?.addressCountryCode ?? country,
+    // A new client starts in the company's country; an existing one keeps what was saved, even nothing.
+    addressCountryCode: client ? (client.addressCountryCode ?? "") : country,
     notes: client?.notes ?? "",
   };
+}
+
+function shownFields(isBusiness: boolean, frenchBusiness: boolean): Set<string> {
+  const fields = [
+    "name",
+    "email",
+    "phone",
+    "addressLine1",
+    "addressLine2",
+    "postalCode",
+    "city",
+    "addressCountryCode",
+    "notes",
+  ];
+  if (isBusiness) fields.push("vatNumber");
+  if (frenchBusiness) fields.push("siren");
+  return new Set(fields);
 }
 
 export function ClientPanel({
@@ -79,6 +97,12 @@ export function ClientPanel({
 
   const set = (key: keyof Draft) => (event: { target: { value: string } }) =>
     setDraft((current) => ({ ...current, [key]: event.target.value }));
+
+  // A country saved earlier that isn't in the short list stays selectable, so saving never changes it.
+  const countries: [string, string][] =
+    draft.addressCountryCode === "" || COUNTRIES.some(([code]) => code === draft.addressCountryCode)
+      ? COUNTRIES
+      : [...COUNTRIES, [draft.addressCountryCode, draft.addressCountryCode]];
 
   async function lookUp() {
     const siren = sirenSchema.safeParse(draft.siren);
@@ -113,9 +137,10 @@ export function ClientPanel({
     setPending(true);
     setError(null);
     // An individual has no SIREN or VAT number: send them empty so a switch from business clears them.
+    // Only a French business has a SIREN field on screen: anything else sends it empty, never a hidden value.
     const body: CreateClientInput = {
       ...draft,
-      siren: isBusiness ? draft.siren : "",
+      siren: frenchBusiness ? draft.siren : "",
       vatNumber: isBusiness ? draft.vatNumber : "",
     };
     try {
@@ -153,7 +178,16 @@ export function ClientPanel({
 
   const formId = "client-form";
   const fieldError = (field: string) => error?.forField(field);
-  const generalError = error && error.issues.length === 0 ? error.message : null;
+  // Any problem the form can't point at goes in the alert at the top, so a failed save is never silent.
+  const unshown =
+    error?.issues.filter((issue) => !shownFields(isBusiness, frenchBusiness).has(issue.field)) ?? [];
+  const generalError = error
+    ? error.issues.length === 0
+      ? error.message
+      : unshown.length > 0
+        ? unshown.map((issue) => issue.message).join(" · ")
+        : null
+    : null;
 
   return (
     <Panel
@@ -202,7 +236,11 @@ export function ClientPanel({
               autoComplete="off"
               placeholder="9 digits"
               value={draft.siren}
-              onChange={set("siren")}
+              maxLength={11}
+              onChange={(event) => {
+                set("siren")(event);
+                setLookup({ state: "idle" });
+              }}
               error={fieldError("siren")}
               hint={
                 lookup.state === "found" || lookup.state === "none" ? (
@@ -228,6 +266,7 @@ export function ClientPanel({
           label={isBusiness ? "Company name" : "Full name"}
           required
           autoComplete="off"
+          maxLength={200}
           value={draft.name}
           onChange={set("name")}
           error={fieldError("name")}
@@ -238,21 +277,39 @@ export function ClientPanel({
             label="Email"
             type="email"
             autoComplete="off"
+            maxLength={254}
             value={draft.email}
             onChange={set("email")}
             error={fieldError("email")}
             hint="Where invoices will be sent"
           />
-          <Field label="Phone" type="tel" autoComplete="off" value={draft.phone} onChange={set("phone")} />
+          <Field
+            label="Phone"
+            type="tel"
+            autoComplete="off"
+            maxLength={40}
+            value={draft.phone}
+            onChange={set("phone")}
+            error={fieldError("phone")}
+          />
         </div>
 
         <p className={styles.section}>Billing address</p>
-        <Field label="Address" autoComplete="off" value={draft.addressLine1} onChange={set("addressLine1")} />
+        <Field
+          label="Address"
+          autoComplete="off"
+          maxLength={200}
+          value={draft.addressLine1}
+          onChange={set("addressLine1")}
+          error={fieldError("addressLine1")}
+        />
         <Field
           label="Address line 2"
           autoComplete="off"
+          maxLength={200}
           value={draft.addressLine2}
           onChange={set("addressLine2")}
+          error={fieldError("addressLine2")}
         />
         <div className={styles.row3}>
           <Field
@@ -261,7 +318,14 @@ export function ClientPanel({
             value={draft.postalCode}
             onChange={set("postalCode")}
           />
-          <Field label="City" autoComplete="off" value={draft.city} onChange={set("city")} />
+          <Field
+            label="City"
+            autoComplete="off"
+            maxLength={100}
+            value={draft.city}
+            onChange={set("city")}
+            error={fieldError("city")}
+          />
         </div>
         <div className={fieldStyles.field}>
           <label htmlFor="client-country">Country</label>
@@ -271,7 +335,8 @@ export function ClientPanel({
             value={draft.addressCountryCode}
             onChange={set("addressCountryCode")}
           >
-            {COUNTRIES.map(([code, name]) => (
+            <option value="">—</option>
+            {countries.map(([code, name]) => (
               <option key={code} value={code}>
                 {name}
               </option>
@@ -284,6 +349,7 @@ export function ClientPanel({
             label="VAT number"
             autoComplete="off"
             placeholder={draft.addressCountryCode === "FR" ? "FR12345678901" : undefined}
+            maxLength={32}
             value={draft.vatNumber}
             onChange={set("vatNumber")}
             error={fieldError("vatNumber")}
@@ -298,6 +364,7 @@ export function ClientPanel({
             className={`${fieldStyles.input} ${fieldStyles.textarea}`}
             rows={3}
             maxLength={2000}
+            aria-invalid={fieldError("notes") ? true : undefined}
             value={draft.notes}
             onChange={set("notes")}
           />

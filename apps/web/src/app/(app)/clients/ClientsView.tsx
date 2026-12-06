@@ -32,6 +32,16 @@ export function ClientsView({
           <h1 className={page.title}>Clients</h1>
         </div>
 
+        {/* The tabs stay reachable even with no active item, so archived ones can always be restored. */}
+        <ListToolbar
+          searchLabel="Search clients"
+          query={list.query}
+          onQuery={list.setQuery}
+          archived={list.archived}
+          onArchived={list.setArchived}
+          addLabel="New client"
+          onAdd={() => setSelection({ mode: "new" })}
+        />
         {nothingAtAll && !list.error ? (
           <div className={page.empty}>
             <h2 className={page.emptyTitle}>Who do you bill?</h2>
@@ -45,15 +55,6 @@ export function ClientsView({
           </div>
         ) : (
           <>
-            <ListToolbar
-              searchLabel="Search clients"
-              query={list.query}
-              onQuery={list.setQuery}
-              archived={list.archived}
-              onArchived={list.setArchived}
-              addLabel="New client"
-              onAdd={() => setSelection({ mode: "new" })}
-            />
             {list.error ? (
               <p role="alert" className={styles.error}>
                 {list.error}
@@ -81,7 +82,7 @@ export function ClientsView({
                   {list.items.map((client) => (
                     <tr
                       key={client.id}
-                      aria-selected={client.id === selectedId}
+                      aria-current={client.id === selectedId ? "true" : undefined}
                       onClick={() => setSelection({ mode: "edit", client })}
                     >
                       <td>

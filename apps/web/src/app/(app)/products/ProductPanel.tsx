@@ -72,12 +72,13 @@ export function ProductPanel({
     }
     setPriceError(undefined);
     setPending(true);
+    // A company that doesn't charge VAT never sees the rate: a new item gets 0, an edit leaves the saved rate alone.
     const body: CreateProductInput = {
       name,
       description,
       unit,
       unitPriceMinor: parsed.cents,
-      vatRateBp: vat.charged ? rateBp : 0,
+      vatRateBp: vat.charged ? rateBp : (product?.vatRateBp ?? 0),
     };
     try {
       const saved = product
@@ -114,7 +115,15 @@ export function ProductPanel({
   }
 
   const formId = "product-form";
-  const generalError = error && error.issues.length === 0 ? error.message : null;
+  const shown = new Set(["name", "unitPriceMinor", "description", "unit", "vatRateBp"]);
+  const unshown = error?.issues.filter((issue) => !shown.has(issue.field)) ?? [];
+  const generalError = error
+    ? error.issues.length === 0
+      ? error.message
+      : unshown.length > 0
+        ? unshown.map((issue) => issue.message).join(" · ")
+        : null
+    : null;
 
   return (
     <Panel
@@ -147,6 +156,7 @@ export function ProductPanel({
           required
           autoComplete="off"
           placeholder="Website design, Hour of consulting…"
+          maxLength={200}
           value={name}
           onChange={(event) => setName(event.target.value)}
           error={error?.forField("name")}
@@ -159,6 +169,7 @@ export function ProductPanel({
             className={`${fieldStyles.input} ${fieldStyles.textarea}`}
             rows={3}
             maxLength={2000}
+            aria-invalid={error?.forField("description") ? true : undefined}
             value={description}
             onChange={(event) => setDescription(event.target.value)}
           />

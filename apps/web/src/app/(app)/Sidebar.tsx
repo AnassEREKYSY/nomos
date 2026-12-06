@@ -41,11 +41,14 @@ export function Sidebar({ company }: { company: CompanySummary }) {
 
   useEffect(() => {
     if (!open) return;
+    // Capture phase, and mark the Escape as handled: closing the menu must not also close a panel under it.
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      setOpen(false);
     };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
+    document.addEventListener("keydown", onKey, true);
+    return () => document.removeEventListener("keydown", onKey, true);
   }, [open]);
 
   const current = [...MAIN.flatMap((s) => s.items), ...LATER].find((item) => item.href === pathname);
@@ -115,6 +118,7 @@ export function Sidebar({ company }: { company: CompanySummary }) {
                 href={item.href}
                 className={styles.link}
                 aria-current={pathname === item.href ? "page" : undefined}
+                onClick={() => setOpen(false)}
               >
                 {item.label}
               </Link>
@@ -128,6 +132,7 @@ export function Sidebar({ company }: { company: CompanySummary }) {
             href={item.href}
             className={`${styles.link} ${styles.later}`}
             aria-current={pathname === item.href ? "page" : undefined}
+            onClick={() => setOpen(false)}
           >
             {item.label}
             <span className={styles.soon}>Soon</span>

@@ -1,6 +1,6 @@
 "use client";
 
-import { type ReactNode, useEffect, useRef } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import styles from "./Panel.module.css";
 
 interface PanelProps {
@@ -12,20 +12,48 @@ interface PanelProps {
 }
 
 /**
- * The detail panel on the right of a list, a full-screen sheet on phones. Escape closes it, and focus moves into
- * it when it opens and back to where it was when it closes.
+ * The detail panel on the right of a list. On narrower screens it covers the page, and then behaves as a modal
+ * dialog: the page behind is inert (no focus, not read by screen readers) and doesn't scroll. Escape closes it,
+ * unless another layer (the phone menu) handled that Escape first. Focus moves into it when it opens and back to
+ * where it was when it closes.
  */
+const OVERLAY = "(max-width: 1080px)";
+
 export function Panel({ title, subtitle, onClose, children, footer }: PanelProps) {
   const ref = useRef<HTMLElement>(null);
+  const [overlay, setOverlay] = useState(false);
+
+  useEffect(() => {
+    const media = window.matchMedia(OVERLAY);
+    const update = () => setOverlay(media.matches);
+    update();
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, []);
+
+  useEffect(() => {
+    const panel = ref.current;
+    if (!overlay || !panel) return;
+    const behind = [
+      ...Array.from(panel.parentElement?.children ?? []).filter((el) => el !== panel),
+      ...Array.from(document.querySelectorAll("nav[aria-label='Main']")),
+    ] as HTMLElement[];
+    behind.forEach((el) => (el.inert = true));
+    document.body.classList.add("scroll-locked");
+    return () => {
+      behind.forEach((el) => (el.inert = false));
+      document.body.classList.remove("scroll-locked");
+    };
+  }, [overlay]);
 
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
-    const first = ref.current?.querySelector<HTMLElement>(
-      "input, select, textarea, button:not([data-close])",
-    );
+    const first =
+      ref.current?.querySelector<HTMLElement>("input:not([type=hidden]), select, textarea") ??
+      ref.current?.querySelector<HTMLElement>("button:not([data-close])");
     first?.focus();
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape" && !event.defaultPrevented) onClose();
     };
     document.addEventListener("keydown", onKey);
     return () => {
@@ -36,7 +64,13 @@ export function Panel({ title, subtitle, onClose, children, footer }: PanelProps
   }, []);
 
   return (
-    <aside ref={ref} className={styles.panel} aria-label={title}>
+    <aside
+      ref={ref}
+      className={styles.panel}
+      aria-label={title}
+      role={overlay ? "dialog" : undefined}
+      aria-modal={overlay ? true : undefined}
+    >
       <header className={styles.head}>
         <div>
           <h2 className={styles.title}>{title}</h2>

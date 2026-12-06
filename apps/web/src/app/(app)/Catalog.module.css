@@ -107,7 +107,7 @@
   background: #fafaf8;
 }
 
-.table tbody tr[aria-selected="true"] td {
+.table tbody tr[aria-current="true"] td {
   background: var(--accent-wash);
 }
 
