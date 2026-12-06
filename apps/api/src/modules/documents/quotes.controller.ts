@@ -1,8 +1,10 @@
+import { RouteConfig } from "@nestjs/platform-fastify";
 import {
   Body,
   Controller,
   Delete,
   Get,
+  Header,
   HttpCode,
   Param,
   ParseUUIDPipe,
@@ -27,7 +29,7 @@ import {
 import { ZodValidationPipe } from "../../common/zod-validation.pipe.js";
 import { SessionGuard } from "../auth/session.guard.js";
 import { CompanyGuard, type CompanyRequest } from "../companies/company.guard.js";
-import { pdfFile } from "./pdf/pdf-file.js";
+import { PDF_LIMIT, pdfFile } from "./pdf/pdf-file.js";
 import { QuotesService } from "./quotes.service.js";
 
 const scopeOf = (request: CompanyRequest) => ({ companyId: request.companyId, userId: request.user.id });
@@ -101,6 +103,8 @@ export class QuotesController {
 
   /** The PDF, from the frozen document once issued. A draft gets a watermark. */
   @Get(":quoteId/pdf")
+  @Header("Cache-Control", "private, no-store")
+  @RouteConfig(PDF_LIMIT)
   async pdf(
     @Req() request: CompanyRequest,
     @Param("quoteId", ParseUUIDPipe) id: string,

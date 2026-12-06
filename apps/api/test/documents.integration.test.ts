@@ -632,8 +632,22 @@ describe.skipIf(!ownerUrl)("quotes, invoices and credit notes (integration)", ()
       const pdf = await call("GET", `/companies/${a.companyId}/invoices/${d.id}/pdf`, a);
       expect(pdf.statusCode).toBe(200);
       expect(pdf.headers["content-type"]).toBe("application/pdf");
+      // Personal data, and a draft changes: never kept by the browser or a shared cache.
+      expect(pdf.headers["cache-control"]).toBe("private, no-store");
+      expect(pdf.headers["x-content-type-options"]).toBe("nosniff");
       expect(pdf.headers["content-disposition"]).toBe(`attachment; filename="F-${YEAR}-00001.pdf"`);
       expect(pdf.rawPayload.subarray(0, 5).toString()).toBe("%PDF-");
+    });
+
+    it("limits PDF renders per session", async () => {
+      const a = await account();
+      const d = await draft(a);
+      const codes: number[] = [];
+      for (let i = 0; i < 31; i++) {
+        codes.push((await call("GET", `/companies/${a.companyId}/invoices/${d.id}/pdf`, a)).statusCode);
+      }
+      expect(codes.slice(0, 30).every((code) => code === 200)).toBe(true);
+      expect(codes[30]).toBe(429);
     });
 
     it("downloads a quote, and never another company's document", async () => {
