@@ -17,7 +17,7 @@ const ORIGIN = "http://localhost:3000";
 const PASSWORD = "correct horse battery staple";
 const YEAR = todayIn("Europe/Paris").slice(0, 4);
 
-type Method = "GET" | "POST" | "PUT" | "DELETE";
+type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
 interface Account {
   cookie: string;
