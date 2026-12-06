@@ -85,12 +85,15 @@ Everything is open source and free to run.
 
 ### The system
 
+Solid lines run today; dashed lines are planned (Nginx arrives with the deployment in Sprint 5).
+
 ```mermaid
 flowchart LR
-  user([Browser]) -->|HTTPS| nginx[Nginx<br/>TLS, limits]
-  nginx -->|/| web[Web<br/>Next.js]
-  nginx -->|/api| api[API<br/>NestJS on Fastify]
-  web -->|server-side calls<br/>with the session cookie| api
+  user([Browser]) -->|pages and /api| web[Web<br/>Next.js]
+  web -->|forwards /api,<br/>server-side calls with the cookie| api[API<br/>NestJS on Fastify]
+  user -.->|HTTPS, in production| nginx[Nginx<br/>TLS, limits]
+  nginx -.->|/| web
+  nginx -.->|/api| api
   api --> pg[(PostgreSQL<br/>row-level security)]
   api --> redis[(Redis<br/>rate limits, cache)]
   worker[Worker<br/>planned] -.-> redis
@@ -98,18 +101,18 @@ flowchart LR
   worker -.-> mail[Email provider]
 ```
 
-| Part                             | Its job                                                                                                                 | What it never does                                                    |
-| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| **Web** (`apps/web`)             | Screens and forms. Server components load data from the API with the visitor's cookie; the browser calls `/api` itself. | Hold business rules or talk to the database.                          |
-| **API** (`apps/api`)             | Authentication, authorization, business rules, the rules engine.                                                        | Trust the browser for amounts, numbers, or which company it acts for. |
-| **PostgreSQL**                   | The source of truth. Enforces tenant isolation, cross-company references, frozen invoices and unique numbers itself.    | Rely on the API being bug-free to stay consistent.                    |
-| **Redis**                        | Rate-limit counters and a cache of data that rarely changes (rule sets, register lookups).                              | Hold anything that can't be rebuilt from PostgreSQL.                  |
-| **Shared** (`packages/shared`)   | Zod schemas, types, money and numbering helpers, the rules engine. Used by both apps.                                   | Import anything from an app.                                          |
-| **Worker** _(planned, Sprint 4)_ | Reminder emails, PDF rendering, scheduled jobs. Same codebase as the API, separate process.                             | Serve HTTP.                                                           |
+| Part                             | Its job                                                                                                                                  | What it never does                                                    |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| **Web** (`apps/web`)             | Screens and forms. Server components load data from the API with the visitor's cookie; browser calls to `/api` are forwarded to the API. | Hold business rules or talk to the database.                          |
+| **API** (`apps/api`)             | Authentication, authorization, business rules, the rules engine.                                                                         | Trust the browser for amounts, numbers, or which company it acts for. |
+| **PostgreSQL**                   | The source of truth. Enforces tenant isolation, cross-company references, frozen invoices and unique numbers itself.                     | Rely on the API being bug-free to stay consistent.                    |
+| **Redis**                        | Rate-limit counters and a cache of data that rarely changes (rule sets, register lookups).                                               | Hold anything that can't be rebuilt from PostgreSQL.                  |
+| **Shared** (`packages/shared`)   | Zod schemas, types, money and numbering helpers, the rules engine. Used by both apps.                                                    | Import anything from an app.                                          |
+| **Worker** _(planned, Sprint 4)_ | Reminder emails, PDF rendering, scheduled jobs. Same codebase as the API, separate process.                                              | Serve HTTP.                                                           |
 
 ### The path of a request
 
-What happens when a signed-in user saves a client:
+What happens when a signed-in user saves a client. This is the path in development and CI; in production Nginx sends `/api` straight to the API, without the web hop.
 
 ```mermaid
 sequenceDiagram
@@ -118,19 +121,20 @@ sequenceDiagram
   participant A as API (NestJS)
   participant P as PostgreSQL
   B->>W: POST /api/v1/companies/:id/clients (cookie, Origin)
-  W->>A: forwards /api (runtime config)
-  A->>A: Helmet headers, rate limit, Origin check
+  W->>A: forwards /api to API_INTERNAL_URL
+  A->>A: Helmet headers, CORS, Origin check
   A->>A: SessionGuard: token hash → active session → user
   A->>A: CompanyGuard: is this user a member of :id?
   A->>A: ZodValidationPipe: shared schema, unknown keys dropped
-  A->>P: BEGIN; set_config('app.company_id', :id, true)
+  A->>P: BEGIN; set_config app.company_id and app.user_id (transaction-local)
   A->>P: INSERT ... (row-level security checks company_id)
   P-->>A: row, or 23505 on a duplicate SIREN
   A->>P: COMMIT
-  A-->>B: 201 with the client, or 400 / 403 / 404 / 409
+  A-->>W: 201 with the client, or 400 / 401 / 403 / 409
+  W-->>B: the same answer
 ```
 
-Every layer stops a different mistake. A bug in the guard is caught by row-level security. A bug in a query's `WHERE` clause is caught by row-level security too. A row pointing at another company's data is refused by a composite foreign key.
+Each layer stops a different mistake. `CompanyGuard` is the only membership check: row-level security trusts the company id it approves, which is why the guard runs before anything else. Row-level security then catches a query that forgets its `WHERE company_id`, and a composite foreign key refuses a row that points at another company's data. Rate limits apply where abuse is likely: sign-up, sign-in and the SIREN lookup.
 
 ### Repository layout
 
@@ -172,9 +176,9 @@ The API is one deployable, divided into modules by business area (`auth`, `compa
 
 - **Controller**: reads and validates the request with a shared Zod schema. Nothing else.
 - **Service**: the use case, where a module has one (sign-up, onboarding, rules in force): business rules, permissions, orchestration.
-- **Repository**: the only place that writes SQL for the module, always inside a tenant-scoped transaction.
+- **Repository**: where the module's SQL lives. Every query on tenant data runs inside a tenant-scoped transaction (`withTenant`); global tables (reference data, users, sessions) are queried without one.
 
-Modules that are plain record keeping (clients, products) go from controller straight to repository; a service appears when there is a rule to apply.
+Modules that are plain record keeping (clients, products) go from controller straight to repository; a service appears when there is a rule to apply. One exception today: `RulesService` reads `rule_sets` itself, as its only reader.
 
 ### One contract shared end to end
 
@@ -194,11 +198,13 @@ Each scope is a dated row in `rule_sets`. A narrower scope declares only what di
 
 Every company's data lives in the same tables, with a `company_id` on each row. Isolation is enforced three times:
 
-1. **`CompanyGuard`** checks the user's membership before the company id is ever used.
+1. **`CompanyGuard`** checks the user's membership before the company id is ever used. It is the only membership check, so it runs first.
 2. **Row-level security**: the API connects as a restricted role, and every tenant table has a policy on `app.company_id`, set with `set_config(..., true)` inside each transaction. No context means no rows. Pooled connections can't leak a context to the next request.
 3. **Composite foreign keys** `(company_id, id)`: a quote can only point at a client of the same company.
 
-Another company's record answers `404`, never `403`, so ids can't be probed. See [ADR 2](./docs/adr/0002-postgres-row-level-security.md).
+Row-level security guards against a query that forgets its company filter; it can't guard against the guard itself, because it trusts the id the guard approved.
+
+A company you don't belong to always answers `403`, whether its id is malformed, unknown or real. A record that isn't in your company answers `404`. Either way, the answer doesn't reveal whether the id exists. See [ADR 2](./docs/adr/0002-postgres-row-level-security.md).
 
 ### Invariants guarded by the database, not only by code
 
@@ -217,7 +223,7 @@ Client and product lists use **keyset pagination** on `(name, id)` with an opaqu
 
 ### Cache that fails open
 
-A small cache service wraps Redis (or memory in development) with `getOrSet`. Rule sets are cached per country, company type and day; register lookups for a day when found and an hour when absent, and never when the register is unavailable. The Redis client fails fast and never blocks a request: if Redis is down, the app is slower, not broken.
+A small cache service wraps Redis (or memory in development) with `getOrSet`. Rule sets are cached per country, company type and day; register lookups for a day when found and an hour when absent, and never when the register is unavailable. The Redis client fails fast (a command waits at most half a second, nothing is queued while Redis is unreachable): if Redis is down, the app is slower, not broken.
 
 ### Configuration validated at boot
 
@@ -283,75 +289,80 @@ The full table, with what is in place and what is planned, is in [docs/architect
 
 **150 automated tests** today. Integration tests run with the same restricted database role as production, so they prove the security rules, not just the queries.
 
-Every pull request runs, in GitHub Actions:
+Every pull request, and every push to `main`, runs four GitHub Actions jobs in parallel:
 
-1. format check, lint and type check for every package;
-2. unit and API end-to-end tests, then a production build and a smoke test of the compiled API;
-3. integration tests against PostgreSQL 17;
-4. browser tests: migrate and seed a fresh database, start the API and the web app's standalone server in production mode, and run Playwright;
-5. a dependency audit;
-6. a secret scan (GitGuardian).
+- **Verify**: format check, lint and type check for every package; unit and API end-to-end tests; a production build and a smoke test of the compiled API.
+- **Database**: integration tests against PostgreSQL 17.
+- **Browser tests**: migrate and seed a fresh database, start the API and the web app's standalone server in production mode, run Playwright.
+- **Audit**: `pnpm audit --prod --audit-level high`.
 
-Nothing is merged without a green pipeline and a code review.
+Every pull request is also scanned for secrets by the GitGuardian GitHub App. In this project, nothing is merged without a green pipeline and a code review.
 
 ## Running it locally
 
-**Requirements**: Node.js 22.12 or newer, pnpm 10, Docker (for PostgreSQL and Redis).
+**Requirements**: Node.js 22.12 or newer, pnpm 10, Docker (PostgreSQL and Redis run in containers, so no local `psql` is needed).
 
 ```bash
 # 1. Install
 pnpm install
 
-# 2. Configure: copy the example and fill in the passwords (local values only)
+# 2. Configure, with local values only:
+#    - POSTGRES_PASSWORD: any password. Put the same one in DATABASE_MIGRATION_URL (the owner role).
+#    - DATABASE_URL: pick a second password for the API's role; step 5 creates that role with it.
 cp .env.example .env
 set -a; source .env; set +a
 
-# 3. Start PostgreSQL and Redis
-docker compose -f docker-compose.dev.yml up -d
+# 3. Start PostgreSQL and Redis, and wait until they are healthy
+docker compose -f docker-compose.dev.yml up -d --wait
 
-# 4. Build, then migrate and seed with the owner role
-pnpm build
+# 4. Build the shared package and the API (the migration and seed scripts run from the build)
+pnpm --filter "@nomos/api..." build
+
+# 5. Migrate and seed with the owner role, then create the restricted role the API logs in with
 pnpm --filter @nomos/api db:migrate
 pnpm --filter @nomos/api db:seed
+docker compose -f docker-compose.dev.yml exec postgres \
+  psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
+  -c "CREATE ROLE nomos_api LOGIN PASSWORD 'the-password-in-DATABASE_URL' IN ROLE nomos_app"
 
-# 5. Create the restricted role the API logs in with (use the password from DATABASE_URL)
-psql "$DATABASE_MIGRATION_URL" -c "CREATE ROLE nomos_api LOGIN PASSWORD 'your-local-password' IN ROLE nomos_app"
-
-# 6. Run the API (port 4000) and the web app (port 3000)
+# 6. Run the API (port 4000) and the web app (port 3000) in watch mode
 pnpm dev
 ```
+
+`.env` sets `NODE_ENV=development`, which `next build` refuses. To build everything for production, run `env -u NODE_ENV pnpm build`.
 
 Then open <http://localhost:3000>.
 
 ### Useful commands
 
-| Command                                              | What it does                                                                         |
-| ---------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| `pnpm dev`                                           | API and web app in watch mode.                                                       |
-| `pnpm build`                                         | Builds every package in dependency order.                                            |
-| `pnpm lint` / `pnpm typecheck` / `pnpm format:check` | Quality checks, as in CI.                                                            |
-| `pnpm test`                                          | Unit and API end-to-end tests.                                                       |
-| `pnpm --filter @nomos/api test:integration`          | Integration tests. Needs `DATABASE_MIGRATION_URL` pointing at an empty database.     |
-| `pnpm --filter @nomos/e2e e2e`                       | Browser tests against a running app. See [apps/e2e/README.md](./apps/e2e/README.md). |
-| `pnpm --filter @nomos/api db:generate`               | Generates a migration from changes to the Drizzle schema.                            |
+| Command                                              | What it does                                                                                                                                                     |
+| ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pnpm dev`                                           | API and web app in watch mode.                                                                                                                                   |
+| `pnpm build`                                         | Builds every package in dependency order (with `NODE_ENV` unset).                                                                                                |
+| `pnpm lint` / `pnpm typecheck` / `pnpm format:check` | Quality checks, as in CI.                                                                                                                                        |
+| `pnpm test`                                          | Unit and API end-to-end tests.                                                                                                                                   |
+| `pnpm --filter @nomos/api test:integration`          | Integration tests. Need `@nomos/shared` built and `DATABASE_MIGRATION_URL` pointing at an empty database, as a role allowed to create roles; skipped without it. |
+| `pnpm --filter @nomos/e2e e2e`                       | Browser tests against a running app. See [apps/e2e/README.md](./apps/e2e/README.md).                                                                             |
+| `pnpm --filter @nomos/api db:generate`               | Generates a migration from changes to the Drizzle schema.                                                                                                        |
 
 ## Configuration
 
 The API reads its configuration from environment variables, validated at start-up.
 
-| Variable                 | Used by   | Meaning                                                                                                   |
-| ------------------------ | --------- | --------------------------------------------------------------------------------------------------------- |
-| `NODE_ENV`               | API, web  | `development` or `production`. Production requires `WEB_ORIGIN`, `DATABASE_URL` and `REDIS_URL`.          |
-| `HOST`, `PORT`           | API       | Where the API listens (default `0.0.0.0:4000`).                                                           |
-| `WEB_ORIGIN`             | API       | The web app's origin, for CORS and the Origin check (e.g. `http://localhost:3000`).                       |
-| `TRUST_PROXY`            | API       | `false`, or the address of the one proxy in front of the API. See "Client addresses" in the architecture. |
-| `LOG_LEVEL`              | API       | `error`, `warn`, `log`, `debug` or `verbose`.                                                             |
-| `DATABASE_URL`           | API       | The restricted role, member of `nomos_app`, subject to row-level security.                                |
-| `DATABASE_MIGRATION_URL` | API tools | The owner role, for migrations, seed and integration tests. Never used by the running API.                |
-| `REDIS_URL`              | API       | Rate limits and cache. Optional in development (memory is used instead).                                  |
-| `SESSION_TTL_DAYS`       | API       | Maximum session length (default 30).                                                                      |
-| `SESSION_IDLE_DAYS`      | API       | Sessions end after this many days without use (default 7).                                                |
-| `API_INTERNAL_URL`       | Web       | Where the web server reaches the API (default `http://127.0.0.1:4000`).                                   |
+| Variable                                            | Used by      | Meaning                                                                                                                                                         |
+| --------------------------------------------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `NODE_ENV`                                          | API, web     | `development`, `test` or `production`. Production requires `WEB_ORIGIN`, `DATABASE_URL` and `REDIS_URL`.                                                        |
+| `HOST`, `PORT`                                      | API          | Where the API listens (default `0.0.0.0:4000`).                                                                                                                 |
+| `WEB_ORIGIN`                                        | API          | The web app's origin, for CORS and the Origin check (e.g. `http://localhost:3000`).                                                                             |
+| `TRUST_PROXY`                                       | API          | `false` (default), a hop count, or a comma-separated list of proxy IPs/CIDRs. In production: Nginx's address only (see "Client addresses" in the architecture). |
+| `LOG_LEVEL`                                         | API          | `error`, `warn`, `log`, `debug` or `verbose`.                                                                                                                   |
+| `DATABASE_URL`                                      | API          | The restricted role, member of `nomos_app`, subject to row-level security. Required in production.                                                              |
+| `DATABASE_MIGRATION_URL`                            | API tools    | The owner role, for migrations, seed and integration tests. Never used by the running API.                                                                      |
+| `REDIS_URL`                                         | API          | Rate limits and cache. Optional in development (memory is used instead).                                                                                        |
+| `SESSION_TTL_DAYS`                                  | API          | Maximum session length (default 30).                                                                                                                            |
+| `SESSION_IDLE_DAYS`                                 | API          | Sessions end after this many days without use (default 7).                                                                                                      |
+| `API_INTERNAL_URL`                                  | Web          | Where the web server reaches the API (default `http://127.0.0.1:4000`).                                                                                         |
+| `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` | Local Docker | The local database and its owner for `docker-compose.dev.yml`. The password is required.                                                                        |
 
 ## Roadmap
 

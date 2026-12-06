@@ -18,7 +18,7 @@ flowchart LR
   nginx -.->|/api| api[API<br/>NestJS on Fastify]
   web -.->|server-side calls| api
   api --> pg[(PostgreSQL<br/>row-level security)]
-  api -.-> redis[(Redis<br/>cache, sessions, queues)]
+  api --> redis[(Redis<br/>rate limits, cache; queues planned)]
   worker[Worker<br/>BullMQ jobs] -.-> redis
   worker -.-> pg
   worker -.->|SMTP / API| mail[Email provider]
@@ -30,7 +30,7 @@ flowchart LR
 | **API** (`apps/api`)                                    | Authentication, authorization, business rules, the rules engine, PDF generation.                                                        | Trust the client for amounts, numbers or tenant.     | Auth, companies, rules, clients and products in place. Invoices planned (Sprints 3-4). |
 | **Worker** (same codebase as the API, separate process) | Reminder emails, PDF rendering for emails, scheduled jobs.                                                                              | Serve HTTP.                                          | Planned (Sprint 4).                                                                    |
 | **PostgreSQL**                                          | The source of truth. Enforces tenant isolation, cross-tenant references, immutability of issued invoices and unique numbers on its own. | Depend on the API being bug-free to stay consistent. | In place.                                                                              |
-| **Redis**                                               | Cache for rule sets and dashboards, sessions, rate-limit counters, job queues.                                                          | Hold anything that can't be rebuilt from PostgreSQL. | Rate limits and cache in place. Job queues planned (Sprint 4).                         |
+| **Redis**                                               | Cache for rule sets and register lookups, rate-limit counters, later job queues. Sessions live in PostgreSQL.                           | Hold anything that can't be rebuilt from PostgreSQL. | Rate limits and cache in place. Job queues planned (Sprint 4).                         |
 | **Shared** (`packages/shared`)                          | Zod schemas, money and numbering helpers, the rules engine contract. Used by web and API.                                               | Import anything from an app.                         | In place.                                                                              |
 
 ## Client addresses
@@ -75,7 +75,7 @@ Inside a module, code follows the same steps:
 
 1. **Controller**: parses and validates the request with a Zod schema, nothing else.
 2. **Service**, when the module has a use case (sign-up, onboarding, rules in force): checks permissions, applies business rules, orchestrates. Plain record keeping (clients, products) goes from controller to repository.
-3. **Repository**: the only place that writes SQL (through Drizzle) for that module, always in a tenant-scoped transaction.
+3. **Repository**: where the module's SQL lives (through Drizzle). Every query on tenant data runs in a tenant-scoped transaction; global tables (reference data, users, sessions) are queried without one. `RulesService` reads `rule_sets` itself, as its only reader.
 
 This keeps every rule in one place, makes services testable with a fake repository, and lets a module be replaced without touching the others.
 
