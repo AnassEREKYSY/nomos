@@ -1,0 +1,89 @@
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  Param,
+  ParseUUIDPipe,
+  Post,
+  Put,
+  Query,
+  Req,
+  UseGuards,
+} from "@nestjs/common";
+import {
+  type CreditNoteInput,
+  type DocumentListQuery,
+  type DocumentSummary,
+  type Invoice,
+  type InvoiceDraftInput,
+  type Page,
+  creditNoteSchema,
+  documentListQuerySchema,
+  invoiceDraftSchema,
+} from "@nomos/shared";
+import { ZodValidationPipe } from "../../common/zod-validation.pipe.js";
+import { SessionGuard } from "../auth/session.guard.js";
+import { CompanyGuard, type CompanyRequest } from "../companies/company.guard.js";
+import { InvoicesService } from "./invoices.service.js";
+
+const scopeOf = (request: CompanyRequest) => ({ companyId: request.companyId, userId: request.user.id });
+
+/** Invoices and credit notes. A draft is replaced whole (PUT); an issued one only gets a credit note. */
+@Controller({ path: "companies/:companyId/invoices", version: "1" })
+@UseGuards(SessionGuard, CompanyGuard)
+export class InvoicesController {
+  constructor(private readonly invoices: InvoicesService) {}
+
+  @Get()
+  list(
+    @Req() request: CompanyRequest,
+    @Query(new ZodValidationPipe(documentListQuerySchema)) query: DocumentListQuery,
+  ): Promise<Page<DocumentSummary>> {
+    return this.invoices.list(scopeOf(request), query);
+  }
+
+  @Post()
+  create(
+    @Req() request: CompanyRequest,
+    @Body(new ZodValidationPipe(invoiceDraftSchema)) body: InvoiceDraftInput,
+  ): Promise<Invoice> {
+    return this.invoices.createDraft(scopeOf(request), body);
+  }
+
+  @Get(":invoiceId")
+  get(@Req() request: CompanyRequest, @Param("invoiceId", ParseUUIDPipe) id: string): Promise<Invoice> {
+    return this.invoices.get(scopeOf(request), id);
+  }
+
+  @Put(":invoiceId")
+  update(
+    @Req() request: CompanyRequest,
+    @Param("invoiceId", ParseUUIDPipe) id: string,
+    @Body(new ZodValidationPipe(invoiceDraftSchema)) body: InvoiceDraftInput,
+  ): Promise<Invoice> {
+    return this.invoices.updateDraft(scopeOf(request), id, body);
+  }
+
+  @Delete(":invoiceId")
+  @HttpCode(204)
+  remove(@Req() request: CompanyRequest, @Param("invoiceId", ParseUUIDPipe) id: string): Promise<void> {
+    return this.invoices.deleteDraft(scopeOf(request), id);
+  }
+
+  @Post(":invoiceId/issue")
+  @HttpCode(200)
+  issue(@Req() request: CompanyRequest, @Param("invoiceId", ParseUUIDPipe) id: string): Promise<Invoice> {
+    return this.invoices.issue(scopeOf(request), id);
+  }
+
+  @Post(":invoiceId/credit-notes")
+  creditNote(
+    @Req() request: CompanyRequest,
+    @Param("invoiceId", ParseUUIDPipe) id: string,
+    @Body(new ZodValidationPipe(creditNoteSchema)) body: CreditNoteInput,
+  ): Promise<Invoice> {
+    return this.invoices.createCreditNote(scopeOf(request), id, body);
+  }
+}

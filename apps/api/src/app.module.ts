@@ -7,6 +7,7 @@ import { HealthModule } from "./health/health.module.js";
 import { AuthModule } from "./modules/auth/auth.module.js";
 import { ClientsModule } from "./modules/clients/clients.module.js";
 import { CompaniesModule } from "./modules/companies/companies.module.js";
+import { DocumentsModule } from "./modules/documents/documents.module.js";
 import { ProductsModule } from "./modules/products/products.module.js";
 import { ReferenceModule } from "./modules/reference/reference.module.js";
 
@@ -25,6 +26,7 @@ export class AppModule {
         CompaniesModule,
         ClientsModule,
         ProductsModule,
+        DocumentsModule,
       ],
     };
   }
