@@ -197,7 +197,7 @@ describe.skipIf(!ownerUrl)("clients and products (integration)", () => {
       for (const name of [long, `${long.slice(0, 199)}F`, "Ézz"]) {
         await call("POST", `/companies/${aliceCompany}/clients`, alice, { kind: "individual", name });
       }
-      // One per page: every one of them is the last row of a page once, so each gives out a cursor.
+      // One per page, so the first long name is the last row of a page and its cursor (~600 characters) is used.
       const seen: string[] = [];
       let cursor: string | null = "";
       while (cursor !== null) {
