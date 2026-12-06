@@ -41,8 +41,9 @@ address it saw. The API runs with `TRUST_PROXY` set to Nginx's address on the Do
 
 - It never trusts a hop count of 2 or more, and never `true`: a client could then write its own address first and
   pick a fresh one for every request.
-- The web app's port is not published. The web app forwards `/api` itself only in development and CI, and passes
-  `X-Forwarded-For` through unchanged, so it must never be the trusted hop in production.
+- The web app's port is not published. The web app also forwards `/api` (that is how development and CI reach the
+  API), passing `X-Forwarded-For` through unchanged; in production Nginx's routing and the unpublished port keep
+  that path out of reach, so the web app must never be the trusted hop.
 - `apps/api/test/proxy.e2e.test.ts` checks that the header is ignored from anyone but the trusted proxy, and that a
   forged address written before the real one changes nothing.
 
