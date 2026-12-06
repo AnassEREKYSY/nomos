@@ -1,0 +1,36 @@
+import type { Invoice, Page, Product, Quote, ResolvedRules } from "@nomos/shared";
+import { notFound, redirect } from "next/navigation";
+import { currentCompany } from "@/lib/current-company";
+import { serverFind, serverGet } from "@/lib/server-api";
+import { DocumentEditor } from "./DocumentEditor";
+import { DocumentView } from "./DocumentView";
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** One invoice or quote: the editor while it is a draft, the frozen document once issued or sent. */
+export async function DocumentPage({ resource, id }: { resource: "invoices" | "quotes"; id: string }) {
+  if (!UUID.test(id)) notFound();
+  const { company, today } = await currentCompany();
+  const doc = await serverFind<Invoice | Quote>(`/companies/${company.id}/${resource}/${id}`);
+  if (doc === undefined) notFound();
+  if (doc === null) redirect("/sign-in");
+  if (doc.status !== "draft") {
+    return <DocumentView resource={resource} companyId={company.id} today={today} doc={doc} />;
+  }
+  const [rules, products] = await Promise.all([
+    serverGet<ResolvedRules>(`/companies/${company.id}/rules`),
+    serverGet<Page<Product>>(`/companies/${company.id}/products?limit=100`),
+  ]);
+  if (!rules) redirect("/sign-in");
+  return (
+    <DocumentEditor
+      key={doc.id}
+      resource={resource}
+      companyId={company.id}
+      rules={rules}
+      today={today}
+      initial={doc}
+      products={products?.items ?? []}
+    />
+  );
+}
