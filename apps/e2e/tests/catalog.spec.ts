@@ -92,6 +92,7 @@ test("a client added while more pages exist never shows up twice", async ({ page
   const origin = new URL(baseURL ?? "http://localhost:3000").origin;
   const companies = (await (await page.request.get("/api/v1/companies")).json()) as { id: string }[];
   const companyId = companies[0]?.id;
+  expect(companyId).toBeTruthy();
   for (let i = 0; i < 52; i++) {
     const res = await page.request.post(`/api/v1/companies/${companyId}/clients`, {
       headers: { origin },
@@ -115,6 +116,7 @@ test("a client added while more pages exist never shows up twice", async ({ page
 test("keeps a saved country that isn't in the list, and an empty one", async ({ page, baseURL }) => {
   const origin = new URL(baseURL ?? "http://localhost:3000").origin;
   const companies = (await (await page.request.get("/api/v1/companies")).json()) as { id: string }[];
+  expect(companies[0]?.id).toBeTruthy();
   const base = `/api/v1/companies/${companies[0]?.id}/clients`;
   const dutch = await page.request.post(base, {
     headers: { origin },
@@ -131,8 +133,11 @@ test("keeps a saved country that isn't in the list, and an empty one", async ({ 
   await page.getByRole("button", { name: "Dutch BV" }).click();
   await expect(page.getByLabel("Country", { exact: true })).toHaveValue("NL");
   await page.getByLabel("City").fill("Utrecht");
+  const savedDutch = page.waitForResponse(
+    (r) => r.request().method() === "PATCH" && r.url().includes("/clients/"),
+  );
   await page.getByRole("button", { name: "Save changes" }).click();
-  await expect(page.getByRole("button", { name: "Save changes" })).toBeEnabled();
+  expect((await savedDutch).status()).toBe(200);
   const saved = await page.request.get(`${base}/${(await dutch.json()).id}`);
   expect(await saved.json()).toMatchObject({ addressCountryCode: "NL", city: "Utrecht" });
 
@@ -141,22 +146,46 @@ test("keeps a saved country that isn't in the list, and an empty one", async ({ 
   await page.getByRole("button", { name: "No Country" }).click();
   await expect(page.getByLabel("Country", { exact: true })).toHaveValue("");
   await page.getByLabel("City").fill("Nowhere");
+  const savedNone = page.waitForResponse(
+    (r) => r.request().method() === "PATCH" && r.url().includes("/clients/"),
+  );
   await page.getByRole("button", { name: "Save changes" }).click();
-  await expect(page.getByRole("button", { name: "Save changes" })).toBeEnabled();
+  expect((await savedNone).status()).toBe(200);
   // Next.js keeps an empty route announcer with role="alert": look inside the panel only.
   await expect(page.getByRole("complementary", { name: "No Country" }).getByRole("alert")).toHaveCount(0);
   const kept = await page.request.get(`${base}/${noCountryId}`);
   expect(await kept.json()).toMatchObject({ addressCountryCode: null, city: "Nowhere" });
 });
 
-test("a value the server refuses is never a silent failure", async ({ page, baseURL }) => {
+test("fields stop at the lengths the API accepts", async ({ page }) => {
   await page.goto("/clients");
   await page.getByRole("button", { name: "Add your first client" }).click();
   await page.getByLabel("Company name").fill("Long Postal Co");
-  // The field stops at 20 characters, like the API.
   await page.getByLabel("Postal code").fill("x".repeat(30));
   await expect(page.getByLabel("Postal code")).toHaveValue("x".repeat(20));
   await page.getByRole("button", { name: "Add client" }).click();
   await expect(page.getByRole("complementary", { name: "Long Postal Co" })).toBeVisible();
-  void baseURL;
+});
+
+test("a refusal the form can't point at still shows, at the top of the panel", async ({ page }) => {
+  await page.goto("/clients");
+  await page.getByRole("button", { name: "Add your first client" }).click();
+  // The API answers 400 about a field that has no message of its own on screen.
+  await page.route("**/api/v1/companies/*/clients", (route) =>
+    route.request().method() === "POST"
+      ? route.fulfill({
+          status: 400,
+          contentType: "application/json",
+          body: JSON.stringify({
+            message: "Some fields are not valid",
+            issues: [{ field: "notes", message: "Notes are too long" }],
+          }),
+        })
+      : route.continue(),
+  );
+  await page.getByLabel("Company name").fill("Refused Co");
+  await page.getByRole("button", { name: "Add client" }).click();
+  await expect(page.getByRole("complementary", { name: "New client" }).getByRole("alert")).toHaveText(
+    "Notes are too long",
+  );
 });

@@ -53,11 +53,16 @@ test("after sign-out, Back does not show the workspace", async ({ page }) => {
   await page.getByLabel("Legal name").fill("Hadi Conseil");
   await page.getByRole("button", { name: "Continue" }).click();
   await expect(page).toHaveURL(/\/invoices/);
+  // A client-side move first, so the history holds a workspace page that Back could return to.
+  await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Clients" }).click();
+  await expect(page).toHaveURL(/\/clients$/);
 
   await page.getByRole("button", { name: "Sign out" }).click();
   await expect(page).toHaveURL(/\/sign-in$/);
   await page.goBack();
-  await expect(page).not.toHaveURL(/\/invoices/);
+  await expect(page).toHaveURL(/\/sign-in$/);
+  await expect(page.getByText("Hadi Conseil")).toBeHidden();
+  await expect(page.getByRole("button", { name: "Sign out" })).toBeHidden();
   await page.goto("/clients");
   await expect(page).toHaveURL(/\/sign-in$/);
 });

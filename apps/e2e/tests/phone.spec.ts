@@ -29,7 +29,15 @@ test("the detail panel takes the whole screen", async ({ page, baseURL }) => {
   await expect(panel).toBeVisible();
   const box = await panel.boundingBox();
   expect(box?.width).toBe(page.viewportSize()?.width);
-  for (let i = 0; i < 12; i++) {
+  // The list and the menu behind are inert, and focus can go around the whole panel without reaching them.
+  expect(await page.locator("main").evaluate((el) => (el as HTMLElement).inert)).toBe(true);
+  expect(
+    await page
+      .getByRole("navigation", { name: "Main", includeHidden: true })
+      .evaluate((el) => (el as HTMLElement).inert),
+  ).toBe(true);
+  const controls = await panel.locator("input, select, textarea, button").count();
+  for (let i = 0; i < controls + 2; i++) {
     await page.keyboard.press("Tab");
     // Past the last control, focus leaves the page (body), never lands on the list or the menu behind.
     const where = await page.evaluate(() =>

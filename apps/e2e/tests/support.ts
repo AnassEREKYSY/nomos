@@ -5,9 +5,11 @@ import { createHash, randomBytes } from "node:crypto";
 const RUN = randomBytes(8).toString("hex");
 
 /**
- * Every test gets its own client address. The API limits sign-ups and sign-ins per address, as it should; in CI the
- * API trusts the web server on 127.0.0.1 as a proxy (TRUST_PROXY), exactly like Nginx in production, so each test
- * is one visitor instead of all of them sharing localhost. 198.18.0.0/15 is reserved for benchmarking.
+ * Every test gets its own client address, so the API's per-address sign-up limit (5 a minute) stays as strict as in
+ * production while tests run in parallel. CI has no Nginx: the browser talks to the web server, which forwards /api
+ * to the API and passes X-Forwarded-For through untouched. The API is started with TRUST_PROXY=127.0.0.1, so it
+ * believes that header, and the address each test sets stands in for the one Nginx sets in production.
+ * 198.18.0.0/15 is reserved for benchmarking.
  */
 export const test = base.extend({
   extraHTTPHeaders: async ({ extraHTTPHeaders }, use, testInfo) => {
