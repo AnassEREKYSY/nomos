@@ -120,7 +120,7 @@ Security is layered so that one mistake does not expose data.
 | Unit               | Vitest                   | Rules resolution, money, numbering, env validation; services with fake repositories later.        | In place.           |
 | Integration        | Vitest + real PostgreSQL | Tenant isolation, cross-tenant references, immutability, numbering under concurrency, migrations. | In place, CI job.   |
 | API end-to-end     | Vitest + Fastify inject  | Health, security headers and 404 today; routes, validation and auth as they arrive.               | In place, growing.  |
-| Browser end-to-end | Playwright               | Main user journeys in a real browser.                                                             | Planned (Sprint 2). |
+| Browser end-to-end | Playwright               | Sign-up, onboarding, clients, products and the phone menu, on the production builds, in CI.       | In place.           |
 | Load               | k6                       | Response times and error rates under load.                                                        | Planned (Sprint 5). |
 
 Every pull request runs lint, type checks, the automated tests, a build, a smoke test of the compiled API and a dependency audit in GitHub Actions, and is scanned for secrets by the GitGuardian app.
