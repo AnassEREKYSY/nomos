@@ -7,6 +7,7 @@ import {
   type UpdateProductInput,
 } from "@nomos/shared";
 import { and, asc, eq, ilike, isNotNull, isNull, sql } from "drizzle-orm";
+import { type PgUpdateSetSource } from "drizzle-orm/pg-core";
 import { containsPattern, decodeCursor, toPage } from "../../common/pagination.js";
 import { type DatabaseHandle, withTenant } from "../../database/client.js";
 import { DATABASE } from "../../database/database.module.js";
@@ -83,13 +84,16 @@ export class ProductsRepository {
   }
 
   async setArchived(scope: Scope, productId: string, archived: boolean): Promise<Product> {
-    return this.write(scope, productId, { archivedAt: archived ? new Date() : null });
+    // Archiving twice keeps the first date.
+    return this.write(scope, productId, {
+      archivedAt: archived ? sql`coalesce(${products.archivedAt}, now())` : null,
+    });
   }
 
   private async write(
     scope: Scope,
     productId: string,
-    values: Partial<typeof products.$inferInsert>,
+    values: PgUpdateSetSource<typeof products>,
   ): Promise<Product> {
     const rows = await withTenant(this.database.db, scope, (tx) =>
       tx

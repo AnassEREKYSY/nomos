@@ -149,11 +149,12 @@ describe.skipIf(!ownerUrl)("clients and products (integration)", () => {
       expect(res.statusCode).toBe(201);
     });
 
-    it("searches by any part of the name, literally, and pages without gaps or repeats", async () => {
-      for (const name of ["Zeta 1", "Zeta 2", "Zeta 3", "Zeta 4", "Zeta 5", "100% Zeta_"]) {
+    it("searches by any part of the name and pages without gaps or repeats, ties included", async () => {
+      // Three identical names: only the id tie-breaker keeps them in a stable order across pages.
+      for (const name of ["Zeta 2", "Zeta 1", "Zeta same", "Zeta same", "Zeta same", "Zeta 3"]) {
         await call("POST", `/companies/${aliceCompany}/clients`, alice, { kind: "individual", name });
       }
-      const seen: string[] = [];
+      const seen: { id: string; name: string }[] = [];
       let cursor: string | null = "";
       while (cursor !== null) {
         const page = await call(
@@ -162,31 +163,85 @@ describe.skipIf(!ownerUrl)("clients and products (integration)", () => {
           alice,
         );
         expect(page.statusCode).toBe(200);
-        const body = page.json() as { items: { name: string }[]; nextCursor: string | null };
-        seen.push(...body.items.map((c) => c.name));
+        const body = page.json() as { items: { id: string; name: string }[]; nextCursor: string | null };
+        seen.push(...body.items);
         cursor = body.nextCursor;
       }
-      expect(seen).toEqual(["100% Zeta_", "Zeta 1", "Zeta 2", "Zeta 3", "Zeta 4", "Zeta 5"]);
-
-      // % and _ typed by the user are letters, not wildcards.
-      const literal = await call(
-        "GET",
-        `/companies/${aliceCompany}/clients?q=${encodeURIComponent("0% z")}`,
-        alice,
-      );
-      expect(literal.json().items.map((c: { name: string }) => c.name)).toEqual(["100% Zeta_"]);
+      expect(seen.map((c) => c.name)).toEqual([
+        "Zeta 1",
+        "Zeta 2",
+        "Zeta 3",
+        "Zeta same",
+        "Zeta same",
+        "Zeta same",
+      ]);
+      expect(new Set(seen.map((c) => c.id)).size).toBe(6);
     });
 
-    it("lists archived clients apart from active ones", async () => {
-      const active = await call("GET", `/companies/${aliceCompany}/clients?q=Studio Nord`, alice);
-      const archived = await call(
-        "GET",
-        `/companies/${aliceCompany}/clients?q=Studio Nord&archived=true`,
-        alice,
-      );
-      expect(active.json().items).toHaveLength(1);
-      expect(archived.json().items).toHaveLength(1);
-      expect(archived.json().items[0].archived).toBe(true);
+    it("takes %, _ and \\ typed by the user as letters, not wildcards", async () => {
+      for (const name of ["Wild 100% sure", "Wild_card", "Wild back\\slash", "Wild plain"]) {
+        await call("POST", `/companies/${aliceCompany}/clients`, alice, { kind: "individual", name });
+      }
+      const names = async (q: string) =>
+        (await call("GET", `/companies/${aliceCompany}/clients?q=${encodeURIComponent(q)}`, alice))
+          .json()
+          .items.map((c: { name: string }) => c.name);
+      // Unescaped, "_" and "%" would match every client.
+      expect(await names("_")).toEqual(["Wild_card"]);
+      expect(await names("%")).toEqual(["Wild 100% sure"]);
+      expect(await names("\\")).toEqual(["Wild back\\slash"]);
+    });
+
+    it("pages past a client whose name is 200 accented characters", async () => {
+      const long = "É".repeat(200);
+      for (const name of [long, `${long.slice(0, 199)}F`, "Ézz"]) {
+        await call("POST", `/companies/${aliceCompany}/clients`, alice, { kind: "individual", name });
+      }
+      // One per page: every one of them is the last row of a page once, so each gives out a cursor.
+      const seen: string[] = [];
+      let cursor: string | null = "";
+      while (cursor !== null) {
+        const page = await call(
+          "GET",
+          `/companies/${aliceCompany}/clients?q=${encodeURIComponent("ÉÉ")}&limit=1${cursor ? `&cursor=${cursor}` : ""}`,
+          alice,
+        );
+        expect(page.statusCode).toBe(200);
+        seen.push(...page.json().items.map((c: { name: string }) => c.name));
+        cursor = page.json().nextCursor;
+      }
+      expect(seen.sort()).toEqual([`${long.slice(0, 199)}F`, long].sort());
+    });
+
+    it("lists archived clients apart from active ones, and archiving twice keeps the first date", async () => {
+      const kept = await call("POST", `/companies/${aliceCompany}/clients`, alice, {
+        kind: "individual",
+        name: "Tab kept",
+      });
+      const gone = await call("POST", `/companies/${aliceCompany}/clients`, alice, {
+        kind: "individual",
+        name: "Tab gone",
+      });
+      const id = gone.json().id as string;
+      const archivedAt = async () => {
+        const owner = new Client({ connectionString: ownerUrl });
+        await owner.connect();
+        const { rows } = await owner.query<{ archived_at: Date }>(
+          "SELECT archived_at FROM clients WHERE id = $1",
+          [id],
+        );
+        await owner.end();
+        return rows[0]?.archived_at.toISOString();
+      };
+      await call("POST", `/companies/${aliceCompany}/clients/${id}/archive`, alice);
+      const first = await archivedAt();
+      await call("POST", `/companies/${aliceCompany}/clients/${id}/archive`, alice);
+      expect(await archivedAt()).toBe(first);
+
+      const active = await call("GET", `/companies/${aliceCompany}/clients?q=Tab`, alice);
+      const archived = await call("GET", `/companies/${aliceCompany}/clients?q=Tab&archived=true`, alice);
+      expect(active.json().items.map((c: { id: string }) => c.id)).toEqual([kept.json().id]);
+      expect(archived.json().items.map((c: { id: string }) => c.id)).toEqual([id]);
     });
 
     it("refuses invalid input with field errors, and a tampered page link", async () => {

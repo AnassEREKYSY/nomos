@@ -6,7 +6,7 @@ import { z } from "zod";
  * and a row added meanwhile never shifts a page. The cursor is opaque to the browser: base64url of the last row's
  * sort key.
  */
-const cursorSchema = z.object({ n: z.string().max(200), i: z.uuid() });
+const cursorSchema = z.object({ n: z.string(), i: z.uuid() });
 export type NameCursor = z.infer<typeof cursorSchema>;
 
 export function encodeCursor(row: { name: string; id: string }): string {

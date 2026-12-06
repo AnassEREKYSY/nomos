@@ -121,7 +121,7 @@ export class ClientsRepository {
       const rows = await withTenant(this.database.db, scope, (tx) =>
         tx
           .update(clients)
-          .set({ archivedAt: archived ? new Date() : null })
+          .set({ archivedAt: archived ? sql`coalesce(${clients.archivedAt}, now())` : null })
           .where(and(eq(clients.companyId, scope.companyId), eq(clients.id, clientId)))
           .returning(),
       );
