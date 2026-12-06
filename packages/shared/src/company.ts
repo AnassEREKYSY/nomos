@@ -32,14 +32,16 @@ const optionalText = (max: number) =>
     .transform((value) => (value === "" ? undefined : value))
     .optional();
 
+export const COMPANY_IDENTIFIERS = ["siren", "rcsCity"] as const;
+
 export const createCompanySchema = z.object({
   countryCode: z.string().regex(/^[A-Z]{2}$/),
   legalFormCode: z.string().min(1).max(40),
   legalName: z.string().trim().min(1, "Enter the legal name").max(200),
   tradeName: optionalText(200),
+  // Only identifiers the rules know how to print. A new country adds its own keys here.
   identifiers: z
-    .record(z.string().regex(/^[a-zA-Z][a-zA-Z0-9]{0,39}$/), z.string().trim().max(100))
-    .refine((value) => Object.keys(value).length <= 10, "Too many identifiers")
+    .partialRecord(z.enum(COMPANY_IDENTIFIERS), z.string().trim().max(100))
     // An empty identifier means "not provided".
     .transform((value) => Object.fromEntries(Object.entries(value).filter(([, v]) => v !== "")))
     .default({}),

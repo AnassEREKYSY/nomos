@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Post, Put, Req, UseGuards } from "@nestjs/common";
+import { Body, Controller, ForbiddenException, Get, Param, Post, Put, Req, UseGuards } from "@nestjs/common";
 import {
   type CompanyProfile,
   type CompanyProfileInput,
@@ -52,6 +52,9 @@ export class CompaniesController {
     @Param("companyId") _companyId: string,
     @Body(new ZodValidationPipe(companyProfileSchema)) body: CompanyProfileInput,
   ): Promise<CompanyProfile> {
+    // The legal identity printed on every document: owners and admins only.
+    if (request.companyRole === "member")
+      throw new ForbiddenException("Only an owner or an admin can change this");
     return this.companies.updateProfile(request.user.id, request.companyId, body);
   }
 }
