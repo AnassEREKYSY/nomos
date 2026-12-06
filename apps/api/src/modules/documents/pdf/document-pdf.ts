@@ -1,4 +1,8 @@
+import { Logger } from "@nestjs/common";
 import { type DocumentParty, type Invoice, type Quote } from "@nomos/shared";
+import { create as openFont } from "fontkit";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import PDFDocument from "pdfkit";
 
 /**
@@ -44,11 +48,24 @@ const LABELS = {
   },
 } as const;
 
-const FONT_FILES = {
-  regular: "@fontsource/instrument-sans/files/instrument-sans-latin-400-normal.woff",
-  medium: "@fontsource/instrument-sans/files/instrument-sans-latin-600-normal.woff",
-  bold: "@fontsource/instrument-sans/files/instrument-sans-latin-700-normal.woff",
-};
+/**
+ * Instrument Sans with latin and latin-ext merged (scripts/build-fonts.py), so names in Polish, Czech, Romanian or
+ * Turkish print. Same path from src/ and dist/. Read once, at the first PDF.
+ */
+const FONT_DIR = join(__dirname, "../../../../assets/fonts");
+let fonts: { regular: Buffer; medium: Buffer; bold: Buffer; covers: Set<number> } | null = null;
+function loadFonts() {
+  if (!fonts) {
+    const read = (name: string) => readFileSync(join(FONT_DIR, `InstrumentSans-${name}.ttf`));
+    const regular = read("Regular");
+    const font = openFont(regular);
+    if (!("characterSet" in font)) throw new Error("The document font is a collection, expected one font");
+    fonts = { regular, medium: read("SemiBold"), bold: read("Bold"), covers: new Set(font.characterSet) };
+  }
+  return fonts;
+}
+
+const logger = new Logger("DocumentPdf");
 
 const INK = "#1C1C1E";
 const MUTED = "#6E6E73";
@@ -59,8 +76,30 @@ const A4 = { width: 595.28, height: 841.89 };
 const MARGIN = 48;
 const CONTENT = A4.width - MARGIN * 2;
 
-/** The narrow no-break space Intl puts in French numbers isn't in every font; a no-break space is. */
-const clean = (text: string) => text.replace(/\u202f/g, "\u00a0");
+/**
+ * Text as the font can print it. pdfkit drops a character the font lacks without a word, which would print a
+ * wrong name on a legal document. So a missing character becomes its compatibility form when the font has that
+ * ("½" → "1/2"), and otherwise a visible "?", and the PDF logs it.
+ */
+let unprintable = new Set<string>();
+function clean(text: string): string {
+  const { covers } = loadFonts();
+  let out = "";
+  for (const char of text.replace(/\u202f/g, "\u00a0")) {
+    if (covers.has(char.codePointAt(0) as number) || char === "\n") {
+      out += char;
+      continue;
+    }
+    const compatible = char.normalize("NFKD").replace(/\u2044/g, "/");
+    if ([...compatible].every((c) => covers.has(c.codePointAt(0) as number))) {
+      out += compatible;
+    } else {
+      out += "?";
+      unprintable.add(char);
+    }
+  }
+  return out;
+}
 
 function money(minor: number, currency: string): string {
   return clean(new Intl.NumberFormat("fr-FR", { style: "currency", currency }).format(minor / 100));
@@ -89,9 +128,26 @@ export function renderDocumentPdf(doc: Doc, options: { compress?: boolean } = {}
     bufferPages: true,
     info: { Title: doc.number ?? L.draft, Producer: "Nomos", Creator: "Nomos" },
   });
-  pdf.registerFont("regular", require.resolve(FONT_FILES.regular));
-  pdf.registerFont("medium", require.resolve(FONT_FILES.medium));
-  pdf.registerFont("bold", require.resolve(FONT_FILES.bold));
+  const files = loadFonts();
+  pdf.registerFont("regular", files.regular);
+  pdf.registerFont("medium", files.medium);
+  pdf.registerFont("bold", files.bold);
+  unprintable = new Set();
+
+  /** One line of text, never wrapped: the font shrinks until it fits, so an amount is never cut in two. */
+  const fit = (text: string, at: number, top: number, columnWidth: number, font: string, size: number) => {
+    // A gap on the left, so a shrunk amount never touches the column before it.
+    const width = columnWidth - 8;
+    at += 8;
+    pdf.font(font).fontSize(size);
+    let current = size;
+    while (current > 6 && pdf.widthOfString(text) > width) {
+      current -= 0.5;
+      pdf.fontSize(current);
+    }
+    pdf.text(text, at, top, { width, align: "right", lineBreak: false });
+    pdf.fontSize(size);
+  };
 
   const chunks: Buffer[] = [];
   pdf.on("data", (chunk: Buffer) => chunks.push(chunk));
@@ -112,7 +168,7 @@ export function renderDocumentPdf(doc: Doc, options: { compress?: boolean } = {}
     .font("bold")
     .fontSize(15)
     .fillColor(INK)
-    .text(company?.name ?? "", MARGIN, y, { width: CONTENT * 0.55 });
+    .text(clean(company?.name ?? ""), MARGIN, y, { width: CONTENT * 0.55 });
   y = pdf.y + 4;
   pdf.font("regular").fontSize(9).fillColor(MUTED);
   for (const line of [...(company?.addressLines ?? []), ...(company?.extra ?? [])]) {
@@ -129,10 +185,14 @@ export function renderDocumentPdf(doc: Doc, options: { compress?: boolean } = {}
     .font("medium")
     .fontSize(11)
     .fillColor(draft ? MUTED : ACCENT)
-    .text(draft ? L.draftNote : (doc.number ?? ""), MARGIN, pdf.y + 2, { width: CONTENT, align: "right" });
+    .text(draft ? L.draftNote : clean(doc.number ?? ""), MARGIN, pdf.y + 2, {
+      width: CONTENT,
+      align: "right",
+    });
   const meta: [string, string][] = [[L.issued, day(doc.issueDate)]];
   if (doc.type === "invoice" && doc.kind !== "credit_note") meta.push([L.due, day(doc.dueDate)]);
-  if (doc.type === "invoice" && doc.creditedInvoiceNumber) meta.push([L.credits, doc.creditedInvoiceNumber]);
+  if (doc.type === "invoice" && doc.creditedInvoiceNumber)
+    meta.push([L.credits, clean(doc.creditedInvoiceNumber)]);
   if (doc.type === "quote") meta.push([L.validUntil, day(doc.validUntil)]);
   let my = pdf.y + 10;
   pdf.font("regular").fontSize(9);
@@ -190,28 +250,35 @@ export function renderDocumentPdf(doc: Doc, options: { compress?: boolean } = {}
   header();
   for (const line of doc.lines) {
     pdf.font("regular").fontSize(9.5);
-    const description = line.discountBp
-      ? `${line.description} (${L.discount(rate(line.discountBp))})`
-      : line.description;
-    const height = pdf.heightOfString(clean(description), { width: CONTENT * cols.desc - 8 });
+    const description = clean(
+      line.discountBp ? `${line.description} (${L.discount(rate(line.discountBp))})` : line.description,
+    );
+    const descWidth = CONTENT * cols.desc - 8;
+    // The unit goes under the quantity, small, and may wrap: the row is as tall as its tallest cell.
+    const qtyWidth = CONTENT * cols.qty + 30;
+    const unit = line.unit ? clean(line.unit) : null;
+    const unitHeight = unit ? pdf.fontSize(7.5).heightOfString(unit, { width: qtyWidth, align: "right" }) : 0;
+    pdf.fontSize(9.5);
+    const height = Math.max(pdf.heightOfString(description, { width: descWidth }), 12 + unitHeight);
     if (y + height > A4.height - MARGIN - 160) {
       pdf.addPage();
       y = MARGIN;
       header();
     }
-    pdf.fillColor(INK).text(clean(description), x.desc, y, { width: CONTENT * cols.desc - 8 });
-    const qtyText = line.unit ? `${quantity(line.quantity)} ${line.unit}` : quantity(line.quantity);
-    pdf.text(qtyText, x.qty - 30, y, { width: CONTENT * cols.qty + 30, align: "right" });
-    pdf.text(money(line.unitPriceMinor, doc.currency), x.unit, y, {
-      width: CONTENT * cols.unit,
-      align: "right",
-    });
-    if (doc.vatCharged)
-      pdf.text(rate(line.vatRateBp), x.vat, y, { width: CONTENT * cols.vat, align: "right" });
-    pdf.text(money(line.subtotalMinor, doc.currency), x.amount, y, {
-      width: CONTENT * cols.amount,
-      align: "right",
-    });
+    // The header leaves its own font set: every row starts from the body font.
+    pdf.font("regular").fontSize(9.5).fillColor(INK).text(description, x.desc, y, { width: descWidth });
+    fit(quantity(line.quantity), x.qty - 30, y, qtyWidth, "regular", 9.5);
+    if (unit) {
+      pdf
+        .font("regular")
+        .fontSize(7.5)
+        .fillColor(MUTED)
+        .text(unit, x.qty - 30, y + 12, { width: qtyWidth, align: "right" });
+      pdf.fillColor(INK);
+    }
+    fit(money(line.unitPriceMinor, doc.currency), x.unit, y, CONTENT * cols.unit, "regular", 9.5);
+    if (doc.vatCharged) fit(rate(line.vatRateBp), x.vat, y, CONTENT * cols.vat, "regular", 9.5);
+    fit(money(line.subtotalMinor, doc.currency), x.amount, y, CONTENT * cols.amount, "regular", 9.5);
     y += height + 8;
     pdf
       .moveTo(MARGIN, y - 4)
@@ -233,13 +300,13 @@ export function renderDocumentPdf(doc: Doc, options: { compress?: boolean } = {}
     rows.push([L.totalNoVat, money(doc.totalMinor, doc.currency), true]);
   }
   for (const [label, value, strong] of rows) {
-    pdf
-      .font(strong ? "bold" : "regular")
-      .fontSize(strong ? 12 : 9.5)
-      .fillColor(strong ? INK : MUTED);
-    pdf.text(label, MARGIN + CONTENT * 0.5, y, { width: CONTENT * 0.3, align: "right" });
-    pdf.fillColor(INK).text(value, MARGIN + CONTENT * 0.8, y, { width: CONTENT * 0.2, align: "right" });
-    y = pdf.y + 5;
+    const font = strong ? "bold" : "regular";
+    const size = strong ? 12 : 9.5;
+    pdf.fillColor(strong ? INK : MUTED);
+    fit(label, MARGIN + CONTENT * 0.4, y, CONTENT * 0.28, font, size);
+    pdf.fillColor(INK);
+    fit(value, MARGIN + CONTENT * 0.68, y, CONTENT * 0.32, font, size);
+    y += size + 7;
   }
 
   // Notes, terms, then the legal mentions at the foot.
@@ -278,13 +345,23 @@ export function renderDocumentPdf(doc: Doc, options: { compress?: boolean } = {}
       pdf.fillOpacity(1);
     }
     if (pages.count > 1) {
+      // The footer sits in the bottom margin: with the margin left in place, pdfkit would open a new page for it.
+      const bottom = pdf.page.margins.bottom;
+      pdf.page.margins.bottom = 0;
       pdf.font("regular").fontSize(8).fillColor(MUTED);
       pdf.text(L.page(i + 1, pages.count), MARGIN, A4.height - MARGIN + 16, {
         width: CONTENT,
         align: "right",
         lineBreak: false,
       });
+      pdf.page.margins.bottom = bottom;
     }
+  }
+  if (unprintable.size > 0) {
+    // Never the text itself (it can be personal data): which characters, so the font can be extended.
+    logger.warn(
+      `Printed ${[...unprintable].map((c) => `U+${(c.codePointAt(0) as number).toString(16).toUpperCase()}`).join(", ")} as "?" in ${doc.type} ${doc.id}`,
+    );
   }
   pdf.end();
   return done;

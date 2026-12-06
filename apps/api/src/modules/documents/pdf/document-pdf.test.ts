@@ -1,4 +1,5 @@
 import { type DocumentLine } from "@nomos/shared";
+import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { describe, expect, it } from "vitest";
 import { type Doc, renderDocumentPdf } from "./document-pdf.js";
 
@@ -56,20 +57,92 @@ const invoice = (lines: DocumentLine[], extra: Partial<Doc> = {}): Doc =>
     ...extra,
   }) as Doc;
 
-const pages = (pdf: Buffer) => (pdf.toString("latin1").match(/\/Type \/Page\b/g) ?? []).length;
+/** The text of each page, as a reader would extract it. */
+async function pageTexts(pdf: Buffer): Promise<string[]> {
+  const document = await getDocument({ data: new Uint8Array(pdf), useSystemFonts: false }).promise;
+  const texts: string[] = [];
+  for (let i = 1; i <= document.numPages; i++) {
+    const content = await (await document.getPage(i)).getTextContent();
+    texts.push(content.items.map((item) => ("str" in item ? item.str : "")).join(" "));
+  }
+  return texts;
+}
 
 describe("renderDocumentPdf", () => {
-  it("produces a one-page PDF for a short invoice", async () => {
-    const pdf = await renderDocumentPdf(invoice([line(1), line(2)]), { compress: false });
+  it("produces a one-page PDF for a short invoice, without page numbers", async () => {
+    const pdf = await renderDocumentPdf(invoice([line(1), line(2)]));
     expect(pdf.subarray(0, 5).toString()).toBe("%PDF-");
-    expect(pages(pdf)).toBe(1);
+    const pages = await pageTexts(pdf);
+    expect(pages).toHaveLength(1);
+    expect(pages[0]).not.toContain("Page 1");
   });
 
-  it("flows a long invoice onto more pages, with every line kept", async () => {
-    const pdf = await renderDocumentPdf(invoice(Array.from({ length: 60 }, (_, i) => line(i + 1))), {
-      compress: false,
-    });
-    expect(pages(pdf)).toBeGreaterThanOrEqual(3);
+  it.each([30, 60, 200])(
+    "flows %i lines onto pages that each carry lines and their number, with no blank page",
+    async (count) => {
+      const pdf = await renderDocumentPdf(invoice(Array.from({ length: count }, (_, i) => line(i + 1))));
+      const pages = await pageTexts(pdf);
+      expect(pages.length).toBeGreaterThan(1);
+      pages.forEach((text, i) => {
+        expect(text).toContain(`Page ${i + 1} / ${pages.length}`);
+        expect(text).toMatch(/Ligne \d+/);
+      });
+      // Every line printed once, in order.
+      const printed = pages.join(" ").match(/Ligne \d+/g) ?? [];
+      expect(printed).toEqual(Array.from({ length: count }, (_, i) => `Ligne ${i + 1}`));
+    },
+  );
+
+  it("prints names in Polish, Romanian, Turkish and Czech as written", async () => {
+    const names = [
+      "Łukasz Wiśniewski sp. z o.o.",
+      "ul. Żółwia 5",
+      "Știință și Artă SRL",
+      "Şişli Ğüzel A.Ş.",
+      "Dvořák s.r.o.",
+    ];
+    const pdf = await renderDocumentPdf(
+      invoice([line(1)], {
+        client: {
+          name: names[0] as string,
+          addressLines: names.slice(1),
+          vatNumber: null,
+          identifiers: {},
+          extra: [],
+        },
+      }),
+    );
+    const text = (await pageTexts(pdf)).join(" ");
+    for (const name of names) expect(text).toContain(name);
+  });
+
+  it("never drops a character the font lacks: it prints its plain form or a visible ?", async () => {
+    const pdf = await renderDocumentPdf(invoice([{ ...line(1), description: "Demi-journée ½ — 漢" }]));
+    const text = (await pageTexts(pdf)).join(" ");
+    expect(text).toContain("Demi-journée 1/2 — ?");
+  });
+
+  it("keeps the longest unit and the largest amounts inside their row", async () => {
+    const big = {
+      ...line(1),
+      unit: "abonnement-mensuel-premium-xx",
+      unitPriceMinor: 1_000_000_000,
+      subtotalMinor: 1_000_000_000_000,
+    };
+    const pdf = await renderDocumentPdf(
+      invoice([big, line(2)], {
+        subtotalMinor: 1_990_000_000_000,
+        vatMinor: 10_000_000_000,
+        totalMinor: 2_000_000_000_000,
+      }),
+    );
+    const text = (await pageTexts(pdf)).join(" ");
+    // Amounts stay whole: never split over two lines.
+    const spaced = (amount: string) => new RegExp(amount.replace(/ /g, "\\s+"));
+    expect(text).toMatch(spaced("10 000 000 000,00 €"));
+    expect(text).toMatch(spaced("Total TTC 20 000 000 000,00 €"));
+    // The next line starts below the long unit, not on top of it.
+    expect(text.indexOf("abonnement-mensuel")).toBeLessThan(text.indexOf("Ligne 2"));
   });
 
   it("renders a draft, a credit note and a quote without failing", async () => {
