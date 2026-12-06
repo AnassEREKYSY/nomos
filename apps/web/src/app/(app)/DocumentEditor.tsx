@@ -383,7 +383,7 @@ export function DocumentEditor({
                 </Button>
               </>
             ) : (
-              <Button variant="quiet" onClick={() => setConfirmDelete(true)}>
+              <Button variant="quiet" onClick={() => setConfirmDelete(true)} disabled={issuing}>
                 Delete
               </Button>
             )}
