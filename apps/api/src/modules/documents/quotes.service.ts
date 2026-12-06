@@ -159,6 +159,7 @@ export class QuotesService {
         subtotalMinor: totals.subtotalMinor,
         vatMinor: totals.vatMinor,
         totalMinor: totals.totalMinor,
+        vatByRate: totals.vatByRate,
         ruleSetIds,
         companySnapshot: { ...companyParty(company) },
         clientSnapshot: { ...clientParty(client) },
@@ -228,6 +229,7 @@ export class QuotesService {
         subtotalMinor: totals.subtotalMinor,
         vatMinor: totals.vatMinor,
         totalMinor: totals.totalMinor,
+        vatByRate: totals.vatByRate,
         createdBy: scope.userId,
       });
       await this.invoices.replaceLines(tx, scope.companyId, invoice.id, rows);
@@ -276,7 +278,9 @@ export class QuotesService {
       subtotalMinor: row.subtotalMinor,
       vatMinor: row.vatMinor,
       totalMinor: row.totalMinor,
-      vatByRate: computeTotals(lines.map(toInput), vatCharged).vatByRate,
+      // A sent quote shows what it printed; a draft is computed live.
+      vatByRate:
+        row.vatByRate.length > 0 ? row.vatByRate : computeTotals(lines.map(toInput), vatCharged).vatByRate,
       vatCharged,
       notes: row.notes,
       terms: row.terms,

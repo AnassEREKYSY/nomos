@@ -290,12 +290,14 @@ export class InvoicesService {
       byRateOf(original, await this.invoices.lines(tx, scope.companyId, original.id)),
     );
     const credited = new Map() as RateAmounts;
-    for (const rates of await this.invoices.creditedByRate(tx, scope.companyId, original.id))
-      addByRate(credited, rates);
+    for (const note of await this.invoices.creditedByRate(tx, scope.companyId, original.id)) {
+      // Notes issued before per-rate amounts were stored: computed from their lines, like the invoice.
+      addByRate(credited, byRateOf(note, await this.invoices.lines(tx, scope.companyId, note.id)));
+    }
     const remaining: RateAmounts = new Map();
     for (const [rate, had] of charged) {
       const used = credited.get(rate) ?? { base: 0, vat: 0 };
-      remaining.set(rate, { base: had.base - used.base, vat: had.vat - used.vat });
+      remaining.set(rate, { base: had.base - used.base, vat: had.vat - used.vat, notes: used.notes ?? 0 });
     }
     return remaining;
   }
@@ -399,7 +401,7 @@ function isOverdue(row: InvoiceRow, today: string): boolean {
 }
 
 /** Per-rate amounts an invoice printed: stored since they can differ from rate × base, computed for older rows. */
-function byRateOf(row: InvoiceRow, lines: Parameters<typeof toInput>[0][]) {
+function byRateOf(row: Pick<InvoiceRow, "vatByRate" | "vatCharged">, lines: Parameters<typeof toInput>[0][]) {
   return row.vatByRate.length > 0
     ? row.vatByRate
     : computeTotals(lines.map(toInput), row.vatCharged as boolean).vatByRate;
