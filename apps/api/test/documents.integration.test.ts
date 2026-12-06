@@ -275,36 +275,55 @@ describe.skipIf(!ownerUrl)("quotes, invoices and credit notes (integration)", ()
       );
     });
 
-    it("gives a number back when issuing fails, so the next invoice leaves no gap", async () => {
+    it("a refused issue takes no number, so the next invoice leaves no gap", async () => {
       const a = await account();
       const first = await draft(a);
       await call("POST", `/companies/${a.companyId}/invoices/${first.id}/issue`, a);
-      // A second client, archived after its draft was made: issuing fails after the checks.
+      // A business client without an address: the law's check refuses the issue, before any number is taken.
       const other = await call("POST", `/companies/${a.companyId}/clients`, a, {
-        kind: "individual",
-        name: "Gone",
+        kind: "business",
+        name: "No Address",
       });
       const failing = await call("POST", `/companies/${a.companyId}/invoices`, a, {
         clientId: other.json().id,
         lines: LINES,
       });
-      await call("POST", `/companies/${a.companyId}/clients/${other.json().id}/archive`, a);
-      expect(
-        (await call("POST", `/companies/${a.companyId}/invoices/${failing.json().id}/issue`, a)).statusCode,
-      ).toBe(422);
+      const refused = await call("POST", `/companies/${a.companyId}/invoices/${failing.json().id}/issue`, a);
+      expect(refused.statusCode).toBe(422);
+      expect(refused.json().issues.map((i: { field: string }) => i.field)).toEqual(["client.address"]);
 
       const next = await draft(a);
       const issued = await call("POST", `/companies/${a.companyId}/invoices/${next.id}/issue`, a);
       expect(issued.json().number).toBe(`F-${YEAR}-00002`);
     });
 
+    it("refuses payment terms longer than the law allows, already on the draft", async () => {
+      const a = await account();
+      const res = await call("POST", `/companies/${a.companyId}/invoices`, a, {
+        clientId: a.clientId,
+        paymentTermDays: 90,
+        lines: LINES,
+      });
+      expect(res.statusCode).toBe(422);
+      expect(res.json().issues[0].field).toBe("paymentTermDays");
+    });
+
     it("a micro-entrepreneur charges no VAT and prints the exemption", async () => {
       const a = await account("micro");
       const d = await draft(a);
       expect(d).toMatchObject({ vatCharged: false, vatMinor: 0, totalMinor: 216_000 });
+      // The draft keeps the rate the user chose, in case the regime changes before it is issued...
+      expect(d.lines[0].vatRateBp).toBe(2000);
       const issued = (await call("POST", `/companies/${a.companyId}/invoices/${d.id}/issue`, a)).json();
       expect(issued.vatMinor).toBe(0);
       expect(issued.vatCharged).toBe(false);
+      // ...and the issued lines show the 0 % that was applied.
+      expect(
+        issued.lines.map((l: { vatRateBp: number; vatMinor: number }) => [l.vatRateBp, l.vatMinor]),
+      ).toEqual([
+        [0, 0],
+        [0, 0],
+      ]);
       expect(issued.mentions.map((m: { key: string }) => m.key)).toContain("vat_exemption");
     });
   });
@@ -360,6 +379,49 @@ describe.skipIf(!ownerUrl)("quotes, invoices and credit notes (integration)", ()
       );
     });
 
+    it("keeps a credit note with the client of its invoice", async () => {
+      const a = await account();
+      const d = await draft(a);
+      await call("POST", `/companies/${a.companyId}/invoices/${d.id}/issue`, a);
+      const note = (
+        await call("POST", `/companies/${a.companyId}/invoices/${d.id}/credit-notes`, a, {})
+      ).json();
+      const other = await call("POST", `/companies/${a.companyId}/clients`, a, {
+        kind: "individual",
+        name: "Someone Else",
+      });
+      const moved = await call("PUT", `/companies/${a.companyId}/invoices/${note.id}`, a, {
+        clientId: other.json().id,
+        lines: LINES,
+      });
+      expect(moved.statusCode).toBe(422);
+      expect(moved.json().issues[0].field).toBe("clientId");
+    });
+
+    it("never credits VAT at a rate the invoice didn't charge, nor more VAT than it charged at a rate", async () => {
+      const a = await account();
+      const d = await draft(a, [
+        { description: "Book", quantity: "1", unitPriceMinor: 100_000, vatRateBp: 550 },
+      ]);
+      await call("POST", `/companies/${a.companyId}/invoices/${d.id}/issue`, a);
+      const create = (lines: unknown[]) =>
+        call("POST", `/companies/${a.companyId}/invoices/${d.id}/credit-notes`, a, { lines });
+      // 879 € at 20 % is below the 1 055 € total, but would credit 175,80 € of VAT on an invoice that charged 55 €.
+      const wrongRate = await create([
+        { description: "Refund", quantity: "1", unitPriceMinor: 87_900, vatRateBp: 2000 },
+      ]);
+      expect(wrongRate.statusCode).toBe(422);
+      const tooMuch = await create([
+        { description: "Refund", quantity: "1", unitPriceMinor: 100_001, vatRateBp: 550 },
+      ]);
+      expect(tooMuch.statusCode).toBe(422);
+      const fits = await create([
+        { description: "Refund", quantity: "1", unitPriceMinor: 40_000, vatRateBp: 550 },
+      ]);
+      expect(fits.statusCode).toBe(201);
+      expect(fits.json()).toMatchObject({ subtotalMinor: 40_000, vatMinor: 2_200 });
+    });
+
     it("refuses to credit a draft", async () => {
       const a = await account();
       const d = await draft(a);
@@ -411,6 +473,18 @@ describe.skipIf(!ownerUrl)("quotes, invoices and credit notes (integration)", ()
       );
     });
 
+    it("filters quotes by the status shown: a valid sent quote is 'sent', not 'expired'", async () => {
+      const a = await account();
+      const q = (
+        await call("POST", `/companies/${a.companyId}/quotes`, a, { clientId: a.clientId, lines: LINES })
+      ).json();
+      await call("POST", `/companies/${a.companyId}/quotes/${q.id}/send`, a);
+      const sent = (await call("GET", `/companies/${a.companyId}/quotes?status=sent`, a)).json();
+      const expired = (await call("GET", `/companies/${a.companyId}/quotes?status=expired`, a)).json();
+      expect(sent.items.map((i: { id: string }) => i.id)).toEqual([q.id]);
+      expect(expired.items).toHaveLength(0);
+    });
+
     it("can't invoice a refused quote", async () => {
       const a = await account();
       const q = (
@@ -446,6 +520,28 @@ describe.skipIf(!ownerUrl)("quotes, invoices and credit notes (integration)", ()
     });
   });
 
+  describe("company profile", () => {
+    it("refuses identifiers the rules don't know", async () => {
+      const a = await account();
+      const res = await call("PUT", `/companies/${a.companyId}/profile`, a, {
+        ...FULL_PROFILE,
+        identifiers: { ...FULL_PROFILE.identifiers, iban: "FR76 hack" },
+      });
+      expect(res.statusCode).toBe(400);
+    });
+
+    it("lets only owners and admins change it", async () => {
+      const a = await account();
+      const owner = new Client({ connectionString: ownerUrl });
+      await owner.connect();
+      await owner.query("SELECT set_config('app.company_id', $1, false)", [a.companyId]);
+      await owner.query("UPDATE memberships SET role = 'member' WHERE company_id = $1", [a.companyId]);
+      await owner.end();
+      expect((await call("PUT", `/companies/${a.companyId}/profile`, a, FULL_PROFILE)).statusCode).toBe(403);
+      expect((await call("GET", `/companies/${a.companyId}/profile`, a)).statusCode).toBe(200);
+    });
+  });
+
   describe("lists and isolation", () => {
     it("lists newest first, filters by status, searches by number or client, and pages", async () => {
       const a = await account();
@@ -467,6 +563,9 @@ describe.skipIf(!ownerUrl)("quotes, invoices and credit notes (integration)", ()
       expect(byNumber.items.map((i: { id: string }) => i.id)).toEqual([ids[0]]);
       const byClient = (await call("GET", `/companies/${a.companyId}/invoices?q=martin`, a)).json();
       expect(byClient.items).toHaveLength(3);
+      // An unknown status is the caller's mistake, never a server error.
+      expect((await call("GET", `/companies/${a.companyId}/invoices?status=bogus`, a)).statusCode).toBe(400);
+      expect((await call("GET", `/companies/${a.companyId}/quotes?status=issued`, a)).statusCode).toBe(400);
     });
 
     it("never shows, edits, issues or credits another company's invoice", async () => {

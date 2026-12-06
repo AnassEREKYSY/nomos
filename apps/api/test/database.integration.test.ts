@@ -236,6 +236,7 @@ describe.skipIf(!ownerUrl)("database (integration)", () => {
             issuedAt: new Date(),
             subtotalMinor: 100_000,
             totalMinor: 100_000,
+            vatCharged: false,
           })
           .where(eq(invoices.id, invoice!.id));
         return invoice!.id;
@@ -391,6 +392,7 @@ describe.skipIf(!ownerUrl)("database (integration)", () => {
             number: `F-DEL-${Date.now()}`,
             issueDate: "2026-12-05",
             issuedAt: new Date(),
+            vatCharged: true,
           })
           .where(eq(invoices.id, inv!.id));
         return inv!.id;

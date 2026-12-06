@@ -116,6 +116,9 @@ Security is layered so that one mistake does not expose data.
 - **Rates** (VAT, discounts, contributions) are integer basis points: 2000 = 20 %.
 - **Issue dates** are today's date in the company's country (`countries.time_zone`), not the server's: an invoice issued at 00:30 in Paris on 1 January is dated 1 January.
 - **Totals** come from one function in `packages/shared` (`computeTotals`), used by the editor's preview and by the API, which never trusts amounts sent by the browser. VAT is computed per rate on the sum of the lines at that rate, as printed.
+- **VAT regime** is frozen when a document leaves draft (`vat_charged`): a draft keeps the rates the user typed, and the lines are repriced with the regime of the issue day. A credit note always uses the regime of its invoice.
+- **Credit notes** stay with the client of their invoice, only credit rates the invoice charged, and never more base or VAT per rate than what the invoice charged minus the credit notes already issued. A fully credited unpaid invoice is cancelled.
+- **Checks before numbers**: every legal check (mentions, identifiers, payment term cap) runs before the number is taken, so a refused issue never consumes one.
 - **Document numbers** come from a gapless sequence (`nextSequenceValue`) that the API takes inside the transaction that issues the document. A rollback returns the number, concurrent issuers wait for each other. The database guarantees a number is unique per company.
 - **Dates** that are legal facts (issue date, due date, the day a payment was received) are `date`; system events (issued at, created at) are `timestamptz`.
 
@@ -123,6 +126,7 @@ Security is layered so that one mistake does not expose data.
 
 - Every tenant query path is indexed: lists by company (status, due date, issue date, name), lines by their parent, payments by invoice. _In place._
 - Rule sets change a few times a year: they are cached per country, company type and day. _In place._
+- Invoice and quote lists page by keyset (created at to the microsecond, id), newest first; status filters are validated against the statuses the screens show, so "expired" means a sent quote past its validity date. _In place._
 - Client and product lists page by keyset (name, id), so page 100 costs the same as page 1, and search by any part of a name through trigram indexes. _In place._
 - Dashboard figures computed in SQL and cached briefly per company. _Planned (Sprint 4)._
 - PDFs and emails produced by the worker, so the API answers fast. _Planned (Sprint 4)._
@@ -130,13 +134,13 @@ Security is layered so that one mistake does not expose data.
 
 ## Testing
 
-| Level              | Tool                     | What it proves                                                                                    | Status              |
-| ------------------ | ------------------------ | ------------------------------------------------------------------------------------------------- | ------------------- |
-| Unit               | Vitest                   | Rules resolution, money, numbering, env validation; services with fake repositories later.        | In place.           |
-| Integration        | Vitest + real PostgreSQL | Tenant isolation, cross-tenant references, immutability, numbering under concurrency, migrations. | In place, CI job.   |
-| API end-to-end     | Vitest + Fastify inject  | Health, security headers and 404 today; routes, validation and auth as they arrive.               | In place, growing.  |
-| Browser end-to-end | Playwright               | Sign-up, onboarding, clients, products and the phone menu, on the production builds, in CI.       | In place.           |
-| Load               | k6                       | Response times and error rates under load.                                                        | Planned (Sprint 5). |
+| Level              | Tool                     | What it proves                                                                                  | Status              |
+| ------------------ | ------------------------ | ----------------------------------------------------------------------------------------------- | ------------------- |
+| Unit               | Vitest                   | Rules resolution, money, numbering, env validation; services with fake repositories later.      | In place.           |
+| Integration        | Vitest + real PostgreSQL | Tenant isolation, immutability, gapless numbering, issuing rules, credit note caps, migrations. | In place, CI job.   |
+| API end-to-end     | Vitest + Fastify inject  | Health, security headers and 404 today; routes, validation and auth as they arrive.             | In place, growing.  |
+| Browser end-to-end | Playwright               | Sign-up, onboarding, clients, products and the phone menu, on the production builds, in CI.     | In place.           |
+| Load               | k6                       | Response times and error rates under load.                                                      | Planned (Sprint 5). |
 
 Every pull request runs lint, type checks, the automated tests, a build, a smoke test of the compiled API and a dependency audit in GitHub Actions, and is scanned for secrets by the GitGuardian app.
 
