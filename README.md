@@ -134,7 +134,7 @@ sequenceDiagram
   W-->>B: the same answer
 ```
 
-Each layer stops a different mistake. `CompanyGuard` is the only membership check: row-level security trusts the company id it approves, which is why the guard runs before anything else. Row-level security then catches a query that forgets its `WHERE company_id`, and a composite foreign key refuses a row that points at another company's data. Rate limits apply where abuse is likely: sign-up, sign-in and the SIREN lookup.
+Each layer stops a different mistake. `CompanyGuard` is the only membership check: row-level security trusts the company id it approves, which is why it runs before any tenant query. Row-level security then catches a query that forgets its `WHERE company_id`, and a composite foreign key refuses a row that points at another company's data. Rate limits apply where abuse is likely: sign-up, sign-in and the SIREN lookup.
 
 ### Repository layout
 
@@ -198,7 +198,7 @@ Each scope is a dated row in `rule_sets`. A narrower scope declares only what di
 
 Every company's data lives in the same tables, with a `company_id` on each row. Isolation is enforced three times:
 
-1. **`CompanyGuard`** checks the user's membership before the company id is ever used. It is the only membership check, so it runs first.
+1. **`CompanyGuard`** checks the user's membership before the company id is ever used. It is the only membership check, so it runs before any tenant query.
 2. **Row-level security**: the API connects as a restricted role, and every tenant table has a policy on `app.company_id`, set with `set_config(..., true)` inside each transaction. No context means no rows. Pooled connections can't leak a context to the next request.
 3. **Composite foreign keys** `(company_id, id)`: a quote can only point at a client of the same company.
 
