@@ -26,7 +26,7 @@ test("sign-up refuses a short password, then onboarding leads to the app", async
   await page.getByRole("button", { name: "Continue" }).click();
 
   await expect(page).toHaveURL(/\/invoices/);
-  await expect(page.getByText("Your company is ready")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Your first invoice is a minute away" })).toBeVisible();
   // Details left empty are listed, without blocking.
   await expect(page.getByRole("status")).toContainText("RCS city");
 });

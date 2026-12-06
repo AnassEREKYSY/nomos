@@ -17,3 +17,13 @@ export async function serverGet<T>(path: string): Promise<T | null> {
   if (!response.ok) throw new Error(`API ${path} answered ${response.status}`);
   return (await response.json()) as T;
 }
+
+/** Like serverGet, for a page about one record: undefined when it doesn't exist (or isn't this company's). */
+export async function serverFind<T>(path: string): Promise<T | null | undefined> {
+  try {
+    return await serverGet<T>(path);
+  } catch (error) {
+    if (error instanceof Error && / answered 404$/.test(error.message)) return undefined;
+    throw error;
+  }
+}

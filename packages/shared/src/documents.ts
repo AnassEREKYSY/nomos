@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { MAX_UNIT_PRICE_MINOR } from "./catalog.js";
+import { type Mention } from "./rules.js";
 
 /* ------------------------------------------------------------------------------------------------------------
  * Amounts
@@ -85,6 +86,20 @@ export function computeTotals(lines: PricedLine[], vatCharged: boolean): Documen
   const subtotalMinor = amounts.reduce((sum, line) => sum + line.subtotalMinor, 0);
   const vatMinor = vatByRate.reduce((sum, rate) => sum + rate.vatMinor, 0);
   return { lines: amounts, vatByRate, subtotalMinor, vatMinor, totalMinor: subtotalMinor + vatMinor };
+}
+
+/**
+ * The mentions a document must carry: those for its kind, and business-only ones only for a business client.
+ * The API freezes this list when issuing; the editor's preview shows the same list before.
+ */
+export function applicableMentions(
+  mentions: Mention[],
+  kind: "quote" | "invoice" | "credit_note",
+  clientKind: "business" | "individual",
+): { key: string; text: string }[] {
+  return mentions
+    .filter((m) => m.appliesTo.includes(kind) && (!m.b2bOnly || clientKind === "business"))
+    .map((m) => ({ key: m.key, text: m.text }));
 }
 
 /* ------------------------------------------------------------------------------------------------------------

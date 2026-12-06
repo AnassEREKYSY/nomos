@@ -1,5 +1,5 @@
 import { Injectable, NotFoundException, UnprocessableEntityException } from "@nestjs/common";
-import { type DocumentParty, type ResolvedRules, todayIn } from "@nomos/shared";
+import { type DocumentParty, type ResolvedRules, applicableMentions, todayIn } from "@nomos/shared";
 import { and, eq } from "drizzle-orm";
 import { type Transaction } from "../../database/client.js";
 import { clients, companies, countries, legalForms } from "../../database/schema/index.js";
@@ -69,9 +69,7 @@ export function clientParty(client: ClientRow): DocumentParty {
 
 /** The mentions a document must carry: for its kind, and B2B-only ones only for a business client. */
 export function mentionsFor(rules: ResolvedRules, kind: DocumentKind, client: ClientRow) {
-  return rules.mentions
-    .filter((m) => m.appliesTo.includes(kind) && (!m.b2bOnly || client.kind === "business"))
-    .map((m) => ({ key: m.key, text: m.text }));
+  return applicableMentions(rules.mentions, kind, client.kind);
 }
 
 const COMPANY_FIELD_LABELS: Record<string, string> = {

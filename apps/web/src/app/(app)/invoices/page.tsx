@@ -1,5 +1,9 @@
+import type { DocumentSummary, Page } from "@nomos/shared";
 import type { Metadata } from "next";
-import styles from "../Page.module.css";
+import Link from "next/link";
+import { currentCompany } from "@/lib/current-company";
+import { serverGet } from "@/lib/server-api";
+import { DocumentsView } from "../DocumentsView";
 import notice from "./Notice.module.css";
 
 export const metadata: Metadata = { title: "Client invoices · Nomos" };
@@ -18,30 +22,27 @@ export default async function InvoicesPage({
 }: {
   searchParams: Promise<{ missing?: string }>;
 }) {
+  const { company, today } = await currentCompany();
   const { missing } = await searchParams;
   const missingNames = (missing ?? "")
     .split(",")
     .map((key) => FIELD_NAMES[key])
     .filter((name): name is string => Boolean(name));
-
+  const first = await serverGet<Page<DocumentSummary>>(`/companies/${company.id}/invoices?limit=50`);
   return (
-    <main className={styles.page}>
-      <div className={styles.top}>
-        <h1 className={styles.title}>Client invoices</h1>
-      </div>
-      {missingNames.length > 0 ? (
-        <div role="status" className={notice.notice}>
-          <strong>A few legal details are still missing:</strong> {missingNames.join(", ")}. Nomos will ask
-          for them before your first invoice.
-        </div>
-      ) : null}
-      <div className={styles.empty}>
-        <h2 className={styles.emptyTitle}>Your company is ready</h2>
-        <p className={styles.emptyText}>
-          The rules for your country and company type are loaded. Creating invoices arrives in the next
-          sprints: clients and quotes first, then invoices with legal numbering.
-        </p>
-      </div>
-    </main>
+    <DocumentsView
+      resource="invoices"
+      companyId={company.id}
+      today={today}
+      initial={first ?? { items: [], nextCursor: null }}
+      notice={
+        missingNames.length > 0 ? (
+          <div role="status" className={notice.notice}>
+            <strong>A few legal details are still missing:</strong> {missingNames.join(", ")}. They are needed
+            before your first invoice. <Link href="/settings/company">Add them now</Link>
+          </div>
+        ) : null
+      }
+    />
   );
 }

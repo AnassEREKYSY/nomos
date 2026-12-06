@@ -42,7 +42,7 @@ export async function signUpWithCompany(
   page: Page,
   baseURL: string | undefined,
   company: { legalFormCode?: string; legalName?: string } = {},
-): Promise<void> {
+): Promise<string> {
   const headers = { origin: new URL(baseURL ?? "http://localhost:3000").origin };
   const signUp = await page.request.post("/api/v1/auth/sign-up", {
     headers,
@@ -58,4 +58,47 @@ export async function signUpWithCompany(
     },
   });
   expect(created.status(), await created.text()).toBe(201);
+  return ((await created.json()) as { id: string }).id;
+}
+
+/** Fills the company's legal details through the API, so a test can issue documents straight away. */
+export async function completeProfile(page: Page, baseURL: string | undefined, companyId: string) {
+  const headers = { origin: new URL(baseURL ?? "http://localhost:3000").origin };
+  const res = await page.request.put(`/api/v1/companies/${companyId}/profile`, {
+    headers,
+    data: {
+      legalName: "Studio E2E",
+      identifiers: { siren: "100000009", rcsCity: "Paris" },
+      vatNumber: "FR12100000009",
+      shareCapitalMinor: 100_000,
+      addressLine1: "12 rue des Arts",
+      postalCode: "75011",
+      city: "Paris",
+    },
+  });
+  expect(res.status(), await res.text()).toBe(200);
+}
+
+/** A business client with a complete address, through the API. */
+export async function addClient(page: Page, baseURL: string | undefined, companyId: string, name: string) {
+  const headers = { origin: new URL(baseURL ?? "http://localhost:3000").origin };
+  const res = await page.request.post(`/api/v1/companies/${companyId}/clients`, {
+    headers,
+    data: { kind: "business", name, addressLine1: "4 quai Saint-Antoine", postalCode: "69002", city: "Lyon" },
+  });
+  expect(res.status(), await res.text()).toBe(201);
+}
+
+/**
+ * Fails the test on a console error from the page, such as a style or script the CSP blocked. The browser's own
+ * "Failed to load resource" lines are left out: an expected refusal (a 422 the test provokes) logs one too.
+ */
+export function failOnConsoleErrors(page: Page): () => void {
+  const errors: string[] = [];
+  page.on("console", (message) => {
+    if (message.type() === "error" && !message.text().startsWith("Failed to load resource")) {
+      errors.push(message.text());
+    }
+  });
+  return () => expect(errors).toEqual([]);
 }
