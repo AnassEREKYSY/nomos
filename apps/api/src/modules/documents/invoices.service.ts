@@ -1,11 +1,14 @@
 import { ConflictException, Inject, Injectable, UnprocessableEntityException } from "@nestjs/common";
 import {
   type CreditNoteInput,
+  type DocumentParty,
   type DocumentSummary,
   type Invoice,
   type InvoiceDraftInput,
-  type DocumentListQuery,
+  type InvoiceListQuery,
+  type LineInput,
   type Page,
+  type ResolvedRules,
   addDays,
   computeTotals,
   formatDocumentNumber,
@@ -24,10 +27,22 @@ import {
   companyParty,
   mentionsFor,
 } from "./document-context.js";
-import { type InvoiceLineRow, type InvoiceRow, InvoicesRepository } from "./invoices.repository.js";
-import { priceLines, toInput, toLine } from "./lines.js";
+import { type InvoiceRow, InvoicesRepository } from "./invoices.repository.js";
+import { amountsByRate, priceLines, toInput, toLine } from "./lines.js";
 
 const OPEN = new Set(["issued", "partially_paid"]);
+
+function unprocessable(field: string, message: string): never {
+  throw new UnprocessableEntityException({ message, issues: [{ field, message }] });
+}
+
+/** Payment terms are checked when a draft is saved, and again at issue, against the rules' maximum. */
+function assertTerm(rules: ResolvedRules, days: number | null | undefined): void {
+  const max = rules.payment.maxTermDays;
+  if (days !== null && days !== undefined && max !== null && days > max) {
+    unprocessable("paymentTermDays", `Payment terms can't exceed ${max} days`);
+  }
+}
 
 @Injectable()
 export class InvoicesService {
@@ -41,7 +56,7 @@ export class InvoicesService {
     return withTenant(this.database.db, scope, run);
   }
 
-  list(scope: Scope, query: DocumentListQuery): Promise<Page<DocumentSummary>> {
+  list(scope: Scope, query: InvoiceListQuery): Promise<Page<DocumentSummary>> {
     return this.tx(scope, async (tx) => {
       const company = await this.context.company(tx, scope.companyId);
       const today = todayIn(company.timeZone);
@@ -76,8 +91,9 @@ export class InvoicesService {
   createDraft(scope: Scope, input: InvoiceDraftInput): Promise<Invoice> {
     return this.tx(scope, async (tx) => {
       const { company, rules } = await this.context.forIssue(tx, scope.companyId);
+      assertTerm(rules, input.paymentTermDays);
       await this.context.client(tx, scope.companyId, input.clientId);
-      const { rows, totals } = priceLines(input.lines, rules.vat.charged);
+      const { rows, totals } = priceLines(input.lines, rules.vat.charged, { keepRates: true });
       const invoice = await this.invoices.insert(tx, {
         companyId: scope.companyId,
         clientId: input.clientId,
@@ -94,16 +110,31 @@ export class InvoicesService {
     });
   }
 
+  /**
+   * Replaces a draft. A credit note keeps the client and the VAT regime of the invoice it corrects, has no payment
+   * term, and its amounts are checked against what is left to credit.
+   */
   updateDraft(scope: Scope, id: string, input: InvoiceDraftInput): Promise<Invoice> {
     return this.tx(scope, async (tx) => {
       const current = await this.invoices.find(tx, scope.companyId, id, true);
       assertDraft(current);
+      const isCredit = current.kind === "credit_note";
+      if (isCredit && input.clientId !== current.clientId) {
+        unprocessable("clientId", "A credit note stays with the client of the invoice it corrects");
+      }
       const { rules } = await this.context.forIssue(tx, scope.companyId);
+      if (!isCredit) assertTerm(rules, input.paymentTermDays);
       if (input.clientId !== current.clientId) await this.context.client(tx, scope.companyId, input.clientId);
-      const { rows, totals } = priceLines(input.lines, rules.vat.charged);
+      let vatCharged = rules.vat.charged;
+      if (isCredit) {
+        const original = await this.original(tx, scope, current);
+        vatCharged = original.vatCharged as boolean;
+        await this.assertCreditable(tx, scope, original, input.lines);
+      }
+      const { rows, totals } = priceLines(input.lines, vatCharged, { keepRates: !isCredit });
       await this.invoices.update(tx, scope.companyId, id, {
         clientId: input.clientId,
-        paymentTermDays: input.paymentTermDays ?? null,
+        paymentTermDays: isCredit ? null : (input.paymentTermDays ?? null),
         notes: input.notes ?? null,
         subtotalMinor: totals.subtotalMinor,
         vatMinor: totals.vatMinor,
@@ -122,64 +153,62 @@ export class InvoicesService {
   }
 
   /**
-   * Issues a draft: the legal date in the company's country, the next number of its gapless sequence, the
-   * mentions and parties frozen as printed, totals recomputed from the lines. One transaction: if anything
-   * fails, the number goes back to the sequence. The row lock makes a double click issue once.
+   * Issues a draft. Every check that can refuse runs first; only then is the next number of the gapless sequence
+   * taken, and nothing after it refuses on purpose. It all happens in one transaction with the draft locked, so a
+   * crash gives the number back and a double click issues once. The lines are repriced with the regime of the day,
+   * and the regime, parties and mentions are frozen as printed.
    */
   issue(scope: Scope, id: string, now: Date = new Date()): Promise<Invoice> {
     return this.tx(scope, async (tx) => {
       const draft = await this.invoices.find(tx, scope.companyId, id, true);
       assertDraft(draft);
-      const lines = await this.invoices.lines(tx, scope.companyId, id);
-      if (lines.length === 0) {
-        throw new UnprocessableEntityException({
-          message: "Add at least one line before issuing",
-          issues: [{ field: "lines", message: "Add at least one line before issuing" }],
-        });
-      }
+      const lines = (await this.invoices.lines(tx, scope.companyId, id)).map(toInput);
+      if (lines.length === 0) unprocessable("lines", "Add at least one line before issuing");
       const { company, today, rules, ruleSetIds } = await this.context.forIssue(tx, scope.companyId, now);
-      const client = await this.context.client(
-        tx,
-        scope.companyId,
-        draft.clientId,
-        draft.kind !== "credit_note",
-      );
+      const isCredit = draft.kind === "credit_note";
+      const client = await this.context.client(tx, scope.companyId, draft.clientId, !isCredit);
       assertIssuable(rules, company, client);
 
-      const isCredit = draft.kind === "credit_note";
-      const totals = computeTotals(lines.map(toInput), rules.vat.charged);
-      if (isCredit) await this.assertCreditable(tx, scope, draft, totals.totalMinor);
-
+      let vatCharged = rules.vat.charged;
+      let original: InvoiceRow | null = null;
+      if (isCredit) {
+        original = await this.original(tx, scope, draft);
+        if (original.clientId !== draft.clientId || original.currency !== draft.currency) {
+          unprocessable("clientId", "A credit note must have the client and currency of its invoice");
+        }
+        vatCharged = original.vatCharged as boolean;
+        await this.assertCreditable(tx, scope, original, lines);
+      } else {
+        assertTerm(rules, draft.paymentTermDays);
+      }
+      const term = isCredit ? 0 : (draft.paymentTermDays ?? rules.payment.defaultTermDays);
+      const { rows, totals } = priceLines(lines, vatCharged);
       const kind = isCredit ? "credit_note" : "invoice";
       const pattern = isCredit ? rules.numbering.creditNotePattern : rules.numbering.invoicePattern;
       const issueDate = new Date(`${today}T00:00:00Z`);
+
+      // From here on, nothing refuses: the number is taken.
       const sequence = await nextSequenceValue(
         tx,
         kind,
         sequencePeriodKey(rules.numbering.resetEvery, issueDate),
       );
       const number = formatDocumentNumber(pattern, sequence, issueDate);
-
-      const term = isCredit ? 0 : (draft.paymentTermDays ?? rules.payment.defaultTermDays);
-      if (rules.payment.maxTermDays !== null && term > rules.payment.maxTermDays) {
-        throw new UnprocessableEntityException({
-          message: `Payment terms can't exceed ${rules.payment.maxTermDays} days`,
-          issues: [{ field: "paymentTermDays", message: `At most ${rules.payment.maxTermDays} days` }],
-        });
-      }
-
+      await this.invoices.replaceLines(tx, scope.companyId, id, rows);
       await this.invoices.update(tx, scope.companyId, id, {
         status: "issued",
         number,
         issueDate: today,
         dueDate: isCredit ? null : addDays(today, term),
         issuedAt: now,
+        vatCharged,
         subtotalMinor: totals.subtotalMinor,
         vatMinor: totals.vatMinor,
         totalMinor: totals.totalMinor,
         ruleSetIds,
         companySnapshot: { ...companyParty(company) },
-        clientSnapshot: { ...clientParty(client) },
+        // A credit note names the client exactly as its invoice did.
+        clientSnapshot: original?.clientSnapshot ?? { ...clientParty(client) },
         mentions: mentionsFor(rules, kind, client),
       });
       await this.invoices.audit(tx, {
@@ -190,8 +219,7 @@ export class InvoicesService {
         metadata: { number, totalMinor: totals.totalMinor },
       });
 
-      if (isCredit && draft.creditedInvoiceId) {
-        const original = await this.invoices.find(tx, scope.companyId, draft.creditedInvoiceId, true);
+      if (original) {
         const credited = await this.invoices.creditedTotal(tx, scope.companyId, original.id);
         // Fully credited and nothing paid: the invoice is cancelled. A paid one stays paid until it is refunded.
         if (credited >= original.totalMinor && original.status === "issued") {
@@ -202,7 +230,7 @@ export class InvoicesService {
     });
   }
 
-  /** A credit note draft against an issued invoice: all its lines, or the ones given. */
+  /** A credit note draft against an issued invoice: all its lines, or the ones given, in its VAT regime. */
   createCreditNote(scope: Scope, invoiceId: string, input: CreditNoteInput): Promise<Invoice> {
     return this.tx(scope, async (tx) => {
       const original = await this.invoices.find(tx, scope.companyId, invoiceId, true);
@@ -212,14 +240,11 @@ export class InvoicesService {
       if (original.status === "draft") {
         throw new UnprocessableEntityException("A draft has nothing to correct: edit or delete it instead");
       }
-      if (original.status === "cancelled") {
+      if (original.status === "cancelled")
         throw new ConflictException("This invoice is already fully credited");
-      }
-      const { rules } = await this.context.forIssue(tx, scope.companyId);
-      const sourceLines =
-        input.lines ?? (await this.invoices.lines(tx, scope.companyId, invoiceId)).map(toInput);
-      const { rows, totals } = priceLines(sourceLines, rules.vat.charged);
-      await this.assertCreditable(tx, scope, original, totals.totalMinor, true);
+      const lines = input.lines ?? (await this.invoices.lines(tx, scope.companyId, invoiceId)).map(toInput);
+      await this.assertCreditable(tx, scope, original, lines);
+      const { rows, totals } = priceLines(lines, original.vatCharged as boolean);
       const note = await this.invoices.insert(tx, {
         companyId: scope.companyId,
         clientId: original.clientId,
@@ -237,37 +262,66 @@ export class InvoicesService {
     });
   }
 
-  /** Credit notes can never add up to more than the invoice they correct. */
+  private original(tx: Transaction, scope: Scope, note: InvoiceRow): Promise<InvoiceRow> {
+    return this.invoices.find(tx, scope.companyId, note.creditedInvoiceId as string, true);
+  }
+
+  /**
+   * Credit notes can never credit more than the invoice charged, rate by rate: neither more base nor more VAT at
+   * any rate than the invoice had at that rate, minus the credit notes already issued. A credit note at a rate
+   * the invoice didn't use is refused, so no VAT can be reclaimed that was never charged.
+   */
   private async assertCreditable(
     tx: Transaction,
     scope: Scope,
-    target: InvoiceRow,
-    amountMinor: number,
-    targetIsOriginal = false,
+    original: InvoiceRow,
+    lines: LineInput[],
   ): Promise<void> {
-    const original = targetIsOriginal
-      ? target
-      : await this.invoices.find(tx, scope.companyId, target.creditedInvoiceId as string, true);
-    const credited = await this.invoices.creditedTotal(tx, scope.companyId, original.id);
-    const left = original.totalMinor - credited;
-    if (amountMinor > left) {
-      throw new UnprocessableEntityException({
-        message: "This credit note is larger than what is left to credit on the invoice",
-        issues: [{ field: "lines", message: `At most ${left} cents can still be credited` }],
-      });
+    const vatCharged = original.vatCharged as boolean;
+    const charged = amountsByRate(
+      (await this.invoices.lines(tx, scope.companyId, original.id)).map(toInput),
+      vatCharged,
+    );
+    const already = new Map<number, { base: number; vat: number }>();
+    for (const noteId of await this.invoices.issuedCreditNoteIds(tx, scope.companyId, original.id)) {
+      const noteLines = (await this.invoices.lines(tx, scope.companyId, noteId)).map(toInput);
+      for (const [rate, amounts] of amountsByRate(noteLines, vatCharged)) {
+        const sum = already.get(rate) ?? { base: 0, vat: 0 };
+        already.set(rate, { base: sum.base + amounts.base, vat: sum.vat + amounts.vat });
+      }
+    }
+    for (const [rate, wanted] of amountsByRate(lines, vatCharged)) {
+      const had = charged.get(rate);
+      if (!had) unprocessable("lines", `The invoice has no line at ${rate / 100} % VAT to credit`);
+      const used = already.get(rate) ?? { base: 0, vat: 0 };
+      if (wanted.base > had.base - used.base || wanted.vat > had.vat - used.vat) {
+        unprocessable("lines", "This credit note is larger than what is left to credit on the invoice");
+      }
     }
   }
 
   private async load(tx: Transaction, scope: Scope, id: string): Promise<Invoice> {
     const row = await this.invoices.find(tx, scope.companyId, id);
     const lines = await this.invoices.lines(tx, scope.companyId, id);
-    const { company, today, rules } = await this.context.forIssue(tx, scope.companyId);
     const draft = row.status === "draft";
-    // A draft shows the parties and rules as they are now; an issued invoice shows what was frozen.
-    const client = draft
-      ? clientParty(await this.context.client(tx, scope.companyId, row.clientId, false))
-      : null;
-    const vatCharged = draft ? rules.vat.charged : !row.mentions.some((m) => m.key === "vat_exemption");
+    let company: DocumentParty | null;
+    let vatCharged: boolean;
+    let today: string;
+    if (draft) {
+      // A draft shows the parties and the regime as they are now (a credit note: its invoice's regime).
+      const context = await this.context.forIssue(tx, scope.companyId);
+      company = companyParty(context.company);
+      today = context.today;
+      vatCharged =
+        row.kind === "credit_note" && row.creditedInvoiceId
+          ? ((await this.invoices.find(tx, scope.companyId, row.creditedInvoiceId)).vatCharged as boolean)
+          : context.rules.vat.charged;
+    } else {
+      // An issued one shows what was frozen; no rules needed, only today's date for "overdue".
+      company = row.companySnapshot as unknown as DocumentParty;
+      today = todayIn((await this.context.company(tx, scope.companyId)).timeZone);
+      vatCharged = row.vatCharged as boolean;
+    }
     return {
       id: row.id,
       kind: row.kind,
@@ -275,8 +329,10 @@ export class InvoicesService {
       status: row.status,
       overdue: isOverdue(row, today),
       clientId: row.clientId,
-      client: draft ? client : (row.clientSnapshot as unknown as Invoice["client"]),
-      company: draft ? companyParty(company) : (row.companySnapshot as unknown as Invoice["company"]),
+      client: draft
+        ? clientParty(await this.context.client(tx, scope.companyId, row.clientId, false))
+        : (row.clientSnapshot as unknown as DocumentParty),
+      company,
       issueDate: row.issueDate,
       dueDate: row.dueDate,
       paymentTermDays: row.paymentTermDays,
@@ -289,7 +345,7 @@ export class InvoicesService {
       amountPaidMinor: row.amountPaidMinor,
       notes: row.notes,
       mentions: draft ? [] : row.mentions,
-      lines: lines.map((line: InvoiceLineRow) => toLine(line)),
+      lines: lines.map(toLine),
       creditedInvoiceId: row.creditedInvoiceId,
       creditedInvoiceNumber: row.creditedInvoiceId
         ? await this.invoices.numberOf(tx, scope.companyId, row.creditedInvoiceId)

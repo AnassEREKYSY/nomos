@@ -14,13 +14,13 @@ import {
 } from "@nestjs/common";
 import {
   type QuoteDecision,
-  type DocumentListQuery,
+  type QuoteListQuery,
   type DocumentSummary,
   type Quote,
   type QuoteDraftInput,
   type Page,
   quoteDecisionSchema,
-  documentListQuerySchema,
+  quoteListQuerySchema,
   quoteDraftSchema,
 } from "@nomos/shared";
 import { ZodValidationPipe } from "../../common/zod-validation.pipe.js";
@@ -39,7 +39,7 @@ export class QuotesController {
   @Get()
   list(
     @Req() request: CompanyRequest,
-    @Query(new ZodValidationPipe(documentListQuerySchema)) query: DocumentListQuery,
+    @Query(new ZodValidationPipe(quoteListQuerySchema)) query: QuoteListQuery,
   ): Promise<Page<DocumentSummary>> {
     return this.quotes.list(scopeOf(request), query);
   }

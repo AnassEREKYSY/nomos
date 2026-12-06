@@ -1,10 +1,10 @@
 import { ConflictException, Inject, Injectable, UnprocessableEntityException } from "@nestjs/common";
 import {
-  type DocumentListQuery,
   type DocumentSummary,
   type Page,
   type Quote,
   type QuoteDraftInput,
+  type QuoteListQuery,
   addDays,
   computeTotals,
   formatDocumentNumber,
@@ -42,11 +42,11 @@ export class QuotesService {
     return withTenant(this.database.db, scope, run);
   }
 
-  list(scope: Scope, query: DocumentListQuery): Promise<Page<DocumentSummary>> {
+  list(scope: Scope, query: QuoteListQuery): Promise<Page<DocumentSummary>> {
     return this.tx(scope, async (tx) => {
       const company = await this.context.company(tx, scope.companyId);
       const today = todayIn(company.timeZone);
-      const rows = await this.quotes.list(tx, scope.companyId, query, decodeDocCursor(query.cursor));
+      const rows = await this.quotes.list(tx, scope.companyId, query, decodeDocCursor(query.cursor), today);
       const more = rows.length > query.limit;
       const kept = more ? rows.slice(0, query.limit) : rows;
       const last = kept[kept.length - 1];
@@ -78,7 +78,7 @@ export class QuotesService {
     return this.tx(scope, async (tx) => {
       const { company, rules } = await this.context.forIssue(tx, scope.companyId);
       await this.context.client(tx, scope.companyId, input.clientId);
-      const { rows, totals } = priceLines(input.lines, rules.vat.charged);
+      const { rows, totals } = priceLines(input.lines, rules.vat.charged, { keepRates: true });
       const quote = await this.quotes.insert(tx, {
         companyId: scope.companyId,
         clientId: input.clientId,
@@ -102,7 +102,7 @@ export class QuotesService {
       assertDraft(current);
       const { rules } = await this.context.forIssue(tx, scope.companyId);
       if (input.clientId !== current.clientId) await this.context.client(tx, scope.companyId, input.clientId);
-      const { rows, totals } = priceLines(input.lines, rules.vat.charged);
+      const { rows, totals } = priceLines(input.lines, rules.vat.charged, { keepRates: true });
       await this.quotes.update(tx, scope.companyId, id, {
         clientId: input.clientId,
         validityDays: input.validityDays ?? null,
@@ -139,16 +139,19 @@ export class QuotesService {
       const { company, today, rules, ruleSetIds } = await this.context.forIssue(tx, scope.companyId, now);
       const client = await this.context.client(tx, scope.companyId, draft.clientId);
       assertIssuable(rules, company, client);
-      const totals = computeTotals(lines.map(toInput), rules.vat.charged);
+      const { rows, totals } = priceLines(lines.map(toInput), rules.vat.charged);
       const issueDate = new Date(`${today}T00:00:00Z`);
+      // Every check is done: the number is taken, and nothing after this refuses.
       const sequence = await nextSequenceValue(
         tx,
         "quote",
         sequencePeriodKey(rules.numbering.resetEvery, issueDate),
       );
       const number = formatDocumentNumber(rules.numbering.quotePattern, sequence, issueDate);
+      await this.quotes.replaceLines(tx, scope.companyId, id, rows);
       await this.quotes.update(tx, scope.companyId, id, {
         status: "sent",
+        vatCharged: rules.vat.charged,
         number,
         issueDate: today,
         validUntil: addDays(today, draft.validityDays ?? DEFAULT_VALIDITY_DAYS),
@@ -215,7 +218,7 @@ export class QuotesService {
       await this.context.client(tx, scope.companyId, quote.clientId);
       const { rules } = await this.context.forIssue(tx, scope.companyId);
       const lines = (await this.quotes.lines(tx, scope.companyId, id)).map(toInput);
-      const { rows, totals } = priceLines(lines, rules.vat.charged);
+      const { rows, totals } = priceLines(lines, rules.vat.charged, { keepRates: true });
       const invoice = await this.invoices.insert(tx, {
         companyId: scope.companyId,
         clientId: quote.clientId,
@@ -251,9 +254,12 @@ export class QuotesService {
   private async load(tx: Transaction, scope: Scope, id: string): Promise<Quote> {
     const row = await this.quotes.find(tx, scope.companyId, id);
     const lines = await this.quotes.lines(tx, scope.companyId, id);
-    const { company, today, rules } = await this.context.forIssue(tx, scope.companyId);
     const draft = row.status === "draft";
-    const vatCharged = draft ? rules.vat.charged : !row.mentions.some((m) => m.key === "vat_exemption");
+    // A draft follows today's rules; a sent quote shows what was frozen and needs no rules at all.
+    const context = draft ? await this.context.forIssue(tx, scope.companyId) : null;
+    const company = context?.company ?? (await this.context.company(tx, scope.companyId));
+    const today = context?.today ?? todayIn(company.timeZone);
+    const vatCharged = context ? context.rules.vat.charged : (row.vatCharged as boolean);
     return {
       id: row.id,
       number: row.number,

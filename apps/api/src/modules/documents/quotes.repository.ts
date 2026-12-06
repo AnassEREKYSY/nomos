@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException } from "@nestjs/common";
-import { type DocumentListQuery } from "@nomos/shared";
-import { and, asc, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
+import { type QuoteListQuery } from "@nomos/shared";
+import { and, asc, desc, eq, gte, ilike, lt, or, sql } from "drizzle-orm";
 import { containsPattern } from "../../common/pagination.js";
 import { type Transaction } from "../../database/client.js";
 import { auditLog, clients, invoices, quoteLines, quotes } from "../../database/schema/index.js";
@@ -69,14 +69,23 @@ export class QuotesRepository {
     return row?.id ?? null;
   }
 
+  /**
+   * "expired" is never stored: a sent quote past its validity date shows as expired, so the filter follows the
+   * same rule ("sent" means sent and still valid on `today`).
+   */
   list(
     tx: Transaction,
     companyId: string,
-    query: DocumentListQuery,
+    query: QuoteListQuery,
     cursor: { c: string; i: string } | null,
+    today: string,
   ) {
     const clientName = sql<string>`coalesce(${quotes.clientSnapshot} ->> 'name', ${clients.name})`;
-    const statuses = query.status?.split(",").filter(Boolean) as QuoteRow["status"][] | undefined;
+    const byStatus = query.status.map((status) => {
+      if (status === "expired") return and(eq(quotes.status, "sent"), lt(quotes.validUntil, today));
+      if (status === "sent") return and(eq(quotes.status, "sent"), gte(quotes.validUntil, today));
+      return eq(quotes.status, status);
+    });
     return tx
       .select({
         quote: quotes,
@@ -88,7 +97,7 @@ export class QuotesRepository {
       .where(
         and(
           eq(quotes.companyId, companyId),
-          statuses?.length ? inArray(quotes.status, statuses) : undefined,
+          byStatus.length ? or(...byStatus) : undefined,
           query.q
             ? or(ilike(quotes.number, containsPattern(query.q)), ilike(clientName, containsPattern(query.q)))
             : undefined,

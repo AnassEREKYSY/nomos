@@ -1,6 +1,6 @@
 import { NotFoundException } from "@nestjs/common";
 import { Injectable } from "@nestjs/common";
-import { type DocumentListQuery } from "@nomos/shared";
+import { type InvoiceListQuery } from "@nomos/shared";
 import { and, asc, desc, eq, ilike, inArray, ne, or, sql } from "drizzle-orm";
 import { containsPattern } from "../../common/pagination.js";
 import { type Transaction } from "../../database/client.js";
@@ -84,6 +84,21 @@ export class InvoicesRepository {
     return Number(row?.total ?? 0);
   }
 
+  /** Ids of the issued credit notes against an invoice, to add up what they credited rate by rate. */
+  async issuedCreditNoteIds(tx: Transaction, companyId: string, invoiceId: string): Promise<string[]> {
+    const rows = await tx
+      .select({ id: invoices.id })
+      .from(invoices)
+      .where(
+        and(
+          eq(invoices.companyId, companyId),
+          eq(invoices.creditedInvoiceId, invoiceId),
+          ne(invoices.status, "draft"),
+        ),
+      );
+    return rows.map((row) => row.id);
+  }
+
   async numberOf(tx: Transaction, companyId: string, id: string): Promise<string | null> {
     const [row] = await tx
       .select({ number: invoices.number })
@@ -93,14 +108,9 @@ export class InvoicesRepository {
   }
 
   /** Newest first, keyset on (created_at, id). Search by number or client name. */
-  list(
-    tx: Transaction,
-    companyId: string,
-    query: DocumentListQuery,
-    cursor: { c: string; i: string } | null,
-  ) {
+  list(tx: Transaction, companyId: string, query: InvoiceListQuery, cursor: { c: string; i: string } | null) {
     const clientName = sql<string>`coalesce(${invoices.clientSnapshot} ->> 'name', ${clients.name})`;
-    const statuses = query.status?.split(",").filter(Boolean) as InvoiceRow["status"][] | undefined;
+    const statuses = query.status;
     return tx
       .select({
         invoice: invoices,
@@ -112,7 +122,7 @@ export class InvoicesRepository {
       .where(
         and(
           eq(invoices.companyId, companyId),
-          statuses?.length ? inArray(invoices.status, statuses) : undefined,
+          statuses.length ? inArray(invoices.status, statuses) : undefined,
           query.q
             ? or(
                 ilike(invoices.number, containsPattern(query.q)),

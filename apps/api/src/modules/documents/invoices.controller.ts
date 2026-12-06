@@ -14,13 +14,13 @@ import {
 } from "@nestjs/common";
 import {
   type CreditNoteInput,
-  type DocumentListQuery,
+  type InvoiceListQuery,
   type DocumentSummary,
   type Invoice,
   type InvoiceDraftInput,
   type Page,
   creditNoteSchema,
-  documentListQuerySchema,
+  invoiceListQuerySchema,
   invoiceDraftSchema,
 } from "@nomos/shared";
 import { ZodValidationPipe } from "../../common/zod-validation.pipe.js";
@@ -39,7 +39,7 @@ export class InvoicesController {
   @Get()
   list(
     @Req() request: CompanyRequest,
-    @Query(new ZodValidationPipe(documentListQuerySchema)) query: DocumentListQuery,
+    @Query(new ZodValidationPipe(invoiceListQuerySchema)) query: InvoiceListQuery,
   ): Promise<Page<DocumentSummary>> {
     return this.invoices.list(scopeOf(request), query);
   }
