@@ -128,6 +128,7 @@ describe.skipIf(!ownerUrl)("companies (integration)", () => {
         id: created.json().id,
         legalName: "Studio Hadi",
         legalFormCode: "sasu",
+        currency: "EUR",
         role: "owner",
       }),
     ]);
