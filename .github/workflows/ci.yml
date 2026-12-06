@@ -85,6 +85,77 @@ jobs:
       - run: pnpm --filter @nomos/shared build
       - run: pnpm --filter @nomos/api test:integration
 
+  e2e:
+    name: Browser tests (Playwright)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: nomos_e2e
+          POSTGRES_USER: nomos_owner
+          POSTGRES_PASSWORD: ${{ github.run_id }}-e2e
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U nomos_owner -d nomos_e2e"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+    env:
+      DATABASE_MIGRATION_URL: postgres://nomos_owner:${{ github.run_id }}-e2e@localhost:5432/nomos_e2e
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @nomos/shared --filter @nomos/api --filter @nomos/web build
+
+      - name: Prepare the database
+        run: |
+          node apps/api/dist/database/migrate.js
+          node apps/api/dist/database/seed/run.js
+          psql "$DATABASE_MIGRATION_URL" -c "CREATE ROLE nomos_e2e LOGIN PASSWORD '${{ github.run_id }}-app' IN ROLE nomos_app"
+
+      - name: Start the API and the web app (production builds)
+        env:
+          NODE_ENV: production
+          WEB_ORIGIN: http://localhost:3000
+          REDIS_URL: redis://localhost:6379
+          DATABASE_URL: postgres://nomos_e2e:${{ github.run_id }}-app@localhost:5432/nomos_e2e
+          # The web server forwards /api to the API, like Nginx will in front of it in production.
+          TRUST_PROXY: 127.0.0.1
+          API_INTERNAL_URL: http://127.0.0.1:4000
+        run: |
+          node apps/api/dist/main.js > api.log 2>&1 &
+          (cd apps/web && npx next start --port 3000 > ../../web.log 2>&1 &)
+          for i in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:4000/api/v1/health > /dev/null && curl -fsS -o /dev/null http://localhost:3000/sign-in && exit 0
+            sleep 1
+          done
+          echo "Servers did not start"; cat api.log web.log; exit 1
+
+      - run: pnpm --filter @nomos/e2e exec playwright install --with-deps chromium
+      - run: pnpm --filter @nomos/e2e e2e
+        env:
+          CI: "true"
+          E2E_BASE_URL: http://localhost:3000
+
+      - if: failure()
+        run: cat api.log web.log
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: apps/e2e/playwright-report
+          retention-days: 7
+
   audit:
     name: Dependency audit
     runs-on: ubuntu-latest
