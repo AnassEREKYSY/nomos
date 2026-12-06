@@ -58,6 +58,34 @@ export const createCompanySchema = z.object({
 
 export type CreateCompanyInput = z.infer<typeof createCompanySchema>;
 
+/**
+ * The company's details, replaced whole (PUT): a field left empty is cleared. The country and the company type
+ * can't change here: they decide which rules apply to documents already issued.
+ */
+export const companyProfileSchema = createCompanySchema.omit({ countryCode: true, legalFormCode: true });
+export type CompanyProfileInput = z.infer<typeof companyProfileSchema>;
+
+export interface CompanyProfile {
+  id: string;
+  countryCode: string;
+  legalFormCode: string;
+  legalFormName: string;
+  currency: string;
+  legalName: string;
+  tradeName: string | null;
+  identifiers: Record<string, string>;
+  vatNumber: string | null;
+  shareCapitalMinor: number | null;
+  addressLine1: string | null;
+  addressLine2: string | null;
+  postalCode: string | null;
+  city: string | null;
+  email: string | null;
+  phone: string | null;
+  /** Fields the rules require before a document can be issued. */
+  missingFields: string[];
+}
+
 export interface CompanySummary {
   id: string;
   legalName: string;
