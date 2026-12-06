@@ -33,6 +33,20 @@ flowchart LR
 | **Redis**                                               | Cache for rule sets and dashboards, sessions, rate-limit counters, job queues.                                                          | Hold anything that can't be rebuilt from PostgreSQL. | Rate limits and cache in place. Job queues planned (Sprint 4).                         |
 | **Shared** (`packages/shared`)                          | Zod schemas, money and numbering helpers, the rules engine contract. Used by web and API.                                               | Import anything from an app.                         | In place.                                                                              |
 
+## Client addresses
+
+Rate limits count per client address, so the API must know who is really asking. In production the browser reaches
+Nginx only; Nginx sends `/` to the web app and `/api` straight to the API, and sets `X-Forwarded-For` to the
+address it saw. The API runs with `TRUST_PROXY` set to Nginx's address on the Docker network, and nothing else:
+
+- It never trusts a hop count of 2 or more, and never `true`: a client could then write its own address first and
+  pick a fresh one for every request.
+- The web app's port is not published. The web app also forwards `/api` (that is how development and CI reach the
+  API), passing `X-Forwarded-For` through unchanged; in production Nginx's routing and the unpublished port keep
+  that path out of reach, so the web app must never be the trusted hop.
+- `apps/api/test/proxy.e2e.test.ts` checks that the header is ignored from anyone but the trusted proxy, and that a
+  forged address written before the real one changes nothing.
+
 ## Inside the API
 
 _`auth`, `companies`, `rules`, `reference`, `clients` and `products` exist today; the other modules are planned._
@@ -120,7 +134,7 @@ Security is layered so that one mistake does not expose data.
 | Unit               | Vitest                   | Rules resolution, money, numbering, env validation; services with fake repositories later.        | In place.           |
 | Integration        | Vitest + real PostgreSQL | Tenant isolation, cross-tenant references, immutability, numbering under concurrency, migrations. | In place, CI job.   |
 | API end-to-end     | Vitest + Fastify inject  | Health, security headers and 404 today; routes, validation and auth as they arrive.               | In place, growing.  |
-| Browser end-to-end | Playwright               | Main user journeys in a real browser.                                                             | Planned (Sprint 2). |
+| Browser end-to-end | Playwright               | Sign-up, onboarding, clients, products and the phone menu, on the production builds, in CI.       | In place.           |
 | Load               | k6                       | Response times and error rates under load.                                                        | Planned (Sprint 5). |
 
 Every pull request runs lint, type checks, the automated tests, a build, a smoke test of the compiled API and a dependency audit in GitHub Actions, and is scanned for secrets by the GitGuardian app.
