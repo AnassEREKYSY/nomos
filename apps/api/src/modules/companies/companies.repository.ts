@@ -64,6 +64,7 @@ export class CompaniesRepository {
           countryCode: companies.countryCode,
           legalFormCode: legalForms.code,
           legalFormName: legalForms.shortName,
+          currency: companies.currency,
           role: memberships.role,
         })
         .from(memberships)

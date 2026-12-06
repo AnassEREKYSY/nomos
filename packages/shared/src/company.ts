@@ -64,5 +64,7 @@ export interface CompanySummary {
   countryCode: string;
   legalFormCode: string;
   legalFormName: string;
+  /** ISO 4217 code every amount of the company is in, e.g. "EUR". */
+  currency: string;
   role: "owner" | "admin" | "member";
 }

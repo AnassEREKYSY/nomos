@@ -86,3 +86,8 @@ a:hover {
   clip: rect(0 0 0 0);
   white-space: nowrap;
 }
+
+/* Set while a full-screen panel covers the page. */
+body.scroll-locked {
+  overflow: hidden;
+}

@@ -85,3 +85,10 @@
   font-size: 14px;
   font-weight: 600;
 }
+
+@media (max-width: 720px) {
+  .page {
+    padding: 20px 16px 40px;
+    min-height: auto;
+  }
+}
