@@ -86,7 +86,12 @@ const COMPANY_FIELD_LABELS: Record<string, string> = {
  * Refuses to issue while the law's required details are missing, naming each one. A company can finish
  * onboarding without them, but no legal document goes out incomplete.
  */
-export function assertIssuable(rules: ResolvedRules, company: CompanyRow, client: ClientRow): void {
+export function assertIssuable(
+  rules: ResolvedRules,
+  company: CompanyRow,
+  client: ClientRow,
+  { checkClient = true } = {},
+): void {
   const present = (field: string, row: CompanyRow | ClientRow): boolean => {
     if (field === "address") return Boolean(row.addressLine1 && row.postalCode && row.city);
     if (field === "name") return Boolean("legalName" in row ? row.legalName : row.name);
@@ -101,7 +106,7 @@ export function assertIssuable(rules: ResolvedRules, company: CompanyRow, client
         field: `company.${field}`,
         message: `Add your company's ${COMPANY_FIELD_LABELS[field] ?? field} before issuing`,
       })),
-    ...(client.kind === "business"
+    ...(checkClient && client.kind === "business"
       ? rules.client.requiredFieldsB2b
           .filter((field) => !present(field, client))
           .map((field) => ({ field: `client.${field}`, message: `Add the client's ${field} before issuing` }))

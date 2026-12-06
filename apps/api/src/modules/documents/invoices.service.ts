@@ -6,6 +6,7 @@ import {
   type Invoice,
   type InvoiceDraftInput,
   type InvoiceListQuery,
+  type DocumentTotals,
   type LineInput,
   type Page,
   type ResolvedRules,
@@ -28,7 +29,7 @@ import {
   mentionsFor,
 } from "./document-context.js";
 import { type InvoiceRow, InvoicesRepository } from "./invoices.repository.js";
-import { amountsByRate, priceLines, toInput, toLine } from "./lines.js";
+import { type RateAmounts, addByRate, creditTotals, priceLines, toInput, toLine } from "./lines.js";
 
 const OPEN = new Set(["issued", "partially_paid"]);
 
@@ -103,6 +104,7 @@ export class InvoicesService {
         subtotalMinor: totals.subtotalMinor,
         vatMinor: totals.vatMinor,
         totalMinor: totals.totalMinor,
+        vatByRate: totals.vatByRate,
         createdBy: scope.userId,
       });
       await this.invoices.replaceLines(tx, scope.companyId, invoice.id, rows);
@@ -126,12 +128,14 @@ export class InvoicesService {
       if (!isCredit) assertTerm(rules, input.paymentTermDays);
       if (input.clientId !== current.clientId) await this.context.client(tx, scope.companyId, input.clientId);
       let vatCharged = rules.vat.charged;
+      let remaining: RateAmounts | null = null;
       if (isCredit) {
         const original = await this.original(tx, scope, current);
         vatCharged = original.vatCharged as boolean;
-        await this.assertCreditable(tx, scope, original, input.lines);
+        remaining = await this.remainingToCredit(tx, scope, original);
       }
-      const { rows, totals } = priceLines(input.lines, vatCharged, { keepRates: !isCredit });
+      const priced = priceLines(input.lines, vatCharged, { keepRates: !isCredit });
+      const totals = remaining ? creditable(priced.totals, remaining) : priced.totals;
       await this.invoices.update(tx, scope.companyId, id, {
         clientId: input.clientId,
         paymentTermDays: isCredit ? null : (input.paymentTermDays ?? null),
@@ -139,7 +143,9 @@ export class InvoicesService {
         subtotalMinor: totals.subtotalMinor,
         vatMinor: totals.vatMinor,
         totalMinor: totals.totalMinor,
+        vatByRate: totals.vatByRate,
       });
+      const { rows } = priced;
       await this.invoices.replaceLines(tx, scope.companyId, id, rows);
       return this.load(tx, scope, id);
     });
@@ -167,22 +173,26 @@ export class InvoicesService {
       const { company, today, rules, ruleSetIds } = await this.context.forIssue(tx, scope.companyId, now);
       const isCredit = draft.kind === "credit_note";
       const client = await this.context.client(tx, scope.companyId, draft.clientId, !isCredit);
-      assertIssuable(rules, company, client);
+      // A credit note prints its invoice's client snapshot, complete when it was issued: only the company is checked.
+      assertIssuable(rules, company, client, { checkClient: !isCredit });
 
       let vatCharged = rules.vat.charged;
       let original: InvoiceRow | null = null;
+      let remaining: RateAmounts | null = null;
       if (isCredit) {
         original = await this.original(tx, scope, draft);
         if (original.clientId !== draft.clientId || original.currency !== draft.currency) {
           unprocessable("clientId", "A credit note must have the client and currency of its invoice");
         }
         vatCharged = original.vatCharged as boolean;
-        await this.assertCreditable(tx, scope, original, lines);
+        remaining = await this.remainingToCredit(tx, scope, original);
       } else {
         assertTerm(rules, draft.paymentTermDays);
       }
       const term = isCredit ? 0 : (draft.paymentTermDays ?? rules.payment.defaultTermDays);
-      const { rows, totals } = priceLines(lines, vatCharged);
+      const priced = priceLines(lines, vatCharged);
+      const totals = remaining ? creditable(priced.totals, remaining) : priced.totals;
+      const { rows } = priced;
       const kind = isCredit ? "credit_note" : "invoice";
       const pattern = isCredit ? rules.numbering.creditNotePattern : rules.numbering.invoicePattern;
       const issueDate = new Date(`${today}T00:00:00Z`);
@@ -205,6 +215,7 @@ export class InvoicesService {
         subtotalMinor: totals.subtotalMinor,
         vatMinor: totals.vatMinor,
         totalMinor: totals.totalMinor,
+        vatByRate: totals.vatByRate,
         ruleSetIds,
         companySnapshot: { ...companyParty(company) },
         // A credit note names the client exactly as its invoice did.
@@ -242,9 +253,11 @@ export class InvoicesService {
       }
       if (original.status === "cancelled")
         throw new ConflictException("This invoice is already fully credited");
-      const lines = input.lines ?? (await this.invoices.lines(tx, scope.companyId, invoiceId)).map(toInput);
-      await this.assertCreditable(tx, scope, original, lines);
-      const { rows, totals } = priceLines(lines, original.vatCharged as boolean);
+      const remaining = await this.remainingToCredit(tx, scope, original);
+      const lines = input.lines ?? (await this.restToCredit(tx, scope, original, remaining));
+      const priced = priceLines(lines, original.vatCharged as boolean);
+      const totals = creditable(priced.totals, remaining);
+      const { rows } = priced;
       const note = await this.invoices.insert(tx, {
         companyId: scope.companyId,
         clientId: original.clientId,
@@ -255,6 +268,7 @@ export class InvoicesService {
         subtotalMinor: totals.subtotalMinor,
         vatMinor: totals.vatMinor,
         totalMinor: totals.totalMinor,
+        vatByRate: totals.vatByRate,
         createdBy: scope.userId,
       });
       await this.invoices.replaceLines(tx, scope.companyId, note.id, rows);
@@ -267,37 +281,50 @@ export class InvoicesService {
   }
 
   /**
-   * Credit notes can never credit more than the invoice charged, rate by rate: neither more base nor more VAT at
-   * any rate than the invoice had at that rate, minus the credit notes already issued. A credit note at a rate
-   * the invoice didn't use is refused, so no VAT can be reclaimed that was never charged.
+   * What is left to credit on an invoice, rate by rate: what it printed at each rate, minus what its issued
+   * credit notes printed. Read from the stored per-rate amounts, so it matches the documents to the cent.
    */
-  private async assertCreditable(
+  private async remainingToCredit(tx: Transaction, scope: Scope, original: InvoiceRow): Promise<RateAmounts> {
+    const charged = addByRate(
+      new Map(),
+      byRateOf(original, await this.invoices.lines(tx, scope.companyId, original.id)),
+    );
+    const credited = new Map() as RateAmounts;
+    for (const rates of await this.invoices.creditedByRate(tx, scope.companyId, original.id))
+      addByRate(credited, rates);
+    const remaining: RateAmounts = new Map();
+    for (const [rate, had] of charged) {
+      const used = credited.get(rate) ?? { base: 0, vat: 0 };
+      remaining.set(rate, { base: had.base - used.base, vat: had.vat - used.vat });
+    }
+    return remaining;
+  }
+
+  /**
+   * The lines of a credit note asked for without lines: the whole invoice when nothing was credited yet, else one
+   * line per rate for exactly the base left, so the invoice can always be credited to zero.
+   */
+  private async restToCredit(
     tx: Transaction,
     scope: Scope,
     original: InvoiceRow,
-    lines: LineInput[],
-  ): Promise<void> {
-    const vatCharged = original.vatCharged as boolean;
-    const charged = amountsByRate(
-      (await this.invoices.lines(tx, scope.companyId, original.id)).map(toInput),
-      vatCharged,
-    );
-    const already = new Map<number, { base: number; vat: number }>();
-    for (const noteId of await this.invoices.issuedCreditNoteIds(tx, scope.companyId, original.id)) {
-      const noteLines = (await this.invoices.lines(tx, scope.companyId, noteId)).map(toInput);
-      for (const [rate, amounts] of amountsByRate(noteLines, vatCharged)) {
-        const sum = already.get(rate) ?? { base: 0, vat: 0 };
-        already.set(rate, { base: sum.base + amounts.base, vat: sum.vat + amounts.vat });
-      }
-    }
-    for (const [rate, wanted] of amountsByRate(lines, vatCharged)) {
-      const had = charged.get(rate);
-      if (!had) unprocessable("lines", `The invoice has no line at ${rate / 100} % VAT to credit`);
-      const used = already.get(rate) ?? { base: 0, vat: 0 };
-      if (wanted.base > had.base - used.base || wanted.vat > had.vat - used.vat) {
-        unprocessable("lines", "This credit note is larger than what is left to credit on the invoice");
-      }
-    }
+    remaining: RateAmounts,
+  ): Promise<LineInput[]> {
+    const nothingCredited =
+      (await this.invoices.creditedByRate(tx, scope.companyId, original.id)).length === 0;
+    if (nothingCredited) return (await this.invoices.lines(tx, scope.companyId, original.id)).map(toInput);
+    const rest = [...remaining.entries()]
+      .filter(([, left]) => left.base > 0)
+      .map(([rateBp, left]) => ({
+        description: `Solde de la facture ${original.number}`,
+        quantity: "1",
+        unit: null,
+        unitPriceMinor: left.base,
+        discountBp: 0,
+        vatRateBp: rateBp,
+      }));
+    if (rest.length === 0) throw new ConflictException("This invoice is already fully credited");
+    return rest;
   }
 
   private async load(tx: Transaction, scope: Scope, id: string): Promise<Invoice> {
@@ -340,7 +367,8 @@ export class InvoicesService {
       subtotalMinor: row.subtotalMinor,
       vatMinor: row.vatMinor,
       totalMinor: row.totalMinor,
-      vatByRate: computeTotals(lines.map(toInput), vatCharged).vatByRate,
+      vatByRate:
+        row.vatByRate.length > 0 ? row.vatByRate : computeTotals(lines.map(toInput), vatCharged).vatByRate,
       vatCharged,
       amountPaidMinor: row.amountPaidMinor,
       notes: row.notes,
@@ -368,4 +396,26 @@ function assertDraft(row: InvoiceRow): void {
 
 function isOverdue(row: InvoiceRow, today: string): boolean {
   return row.kind !== "credit_note" && OPEN.has(row.status) && row.dueDate !== null && row.dueDate < today;
+}
+
+/** Per-rate amounts an invoice printed: stored since they can differ from rate × base, computed for older rows. */
+function byRateOf(row: InvoiceRow, lines: Parameters<typeof toInput>[0][]) {
+  return row.vatByRate.length > 0
+    ? row.vatByRate
+    : computeTotals(lines.map(toInput), row.vatCharged as boolean).vatByRate;
+}
+
+/**
+ * A credit note's totals, checked against what is left to credit. It may only use rates the invoice charged and
+ * never more base at a rate than is left; its VAT per rate never goes above the VAT left (see creditTotals).
+ */
+function creditable(totals: DocumentTotals, remaining: RateAmounts): DocumentTotals {
+  for (const rate of totals.vatByRate) {
+    const left = remaining.get(rate.rateBp);
+    if (!left) unprocessable("lines", `The invoice has no line at ${rate.rateBp / 100} % VAT to credit`);
+    if (rate.baseMinor > left.base) {
+      unprocessable("lines", "This credit note is larger than what is left to credit on the invoice");
+    }
+  }
+  return creditTotals(totals, remaining);
 }

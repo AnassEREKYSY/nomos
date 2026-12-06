@@ -1,4 +1,4 @@
-import { type DocumentLine, type LineInput, computeTotals } from "@nomos/shared";
+import { type DocumentLine, type DocumentTotals, type LineInput, computeTotals } from "@nomos/shared";
 import { type invoiceLines, type quoteLines } from "../../database/schema/index.js";
 
 type LineRow = typeof invoiceLines.$inferSelect | typeof quoteLines.$inferSelect;
@@ -57,14 +57,33 @@ export function toInput(row: LineRow): LineInput {
   };
 }
 
-/** Base and VAT per rate, for the credit note limits. */
-export function amountsByRate(
-  lines: LineInput[],
-  vatCharged: boolean,
-): Map<number, { base: number; vat: number }> {
-  const result = new Map<number, { base: number; vat: number }>();
-  for (const rate of computeTotals(lines, vatCharged).vatByRate) {
-    result.set(rate.rateBp, { base: rate.baseMinor, vat: rate.vatMinor });
+export type RateAmounts = Map<number, { base: number; vat: number }>;
+
+/**
+ * Totals of a credit note, given what is left to credit on its invoice at each rate. Each credit note rounds
+ * its own VAT, so three notes of 6,67 € can add up to 20,01 € against 20,00 € charged. The note that uses up the
+ * base left at a rate therefore takes exactly the VAT left, and no note ever takes more VAT than is left: the
+ * notes of an invoice add up to its VAT to the cent, and it can always be credited in full.
+ */
+export function creditTotals(totals: DocumentTotals, remaining: RateAmounts): DocumentTotals {
+  const vatByRate = totals.vatByRate.map((rate) => {
+    const left = remaining.get(rate.rateBp);
+    if (!left) return rate;
+    const vatMinor = rate.baseMinor === left.base ? left.vat : Math.min(rate.vatMinor, left.vat);
+    return { ...rate, vatMinor };
+  });
+  const vatMinor = vatByRate.reduce((sum, rate) => sum + rate.vatMinor, 0);
+  return { ...totals, vatByRate, vatMinor, totalMinor: totals.subtotalMinor + vatMinor };
+}
+
+/** Adds up per-rate amounts, as stored on documents. */
+export function addByRate(
+  into: RateAmounts,
+  rates: { rateBp: number; baseMinor: number; vatMinor: number }[],
+) {
+  for (const rate of rates) {
+    const sum = into.get(rate.rateBp) ?? { base: 0, vat: 0 };
+    into.set(rate.rateBp, { base: sum.base + rate.baseMinor, vat: sum.vat + rate.vatMinor });
   }
-  return result;
+  return into;
 }

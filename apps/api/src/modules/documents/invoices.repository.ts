@@ -84,10 +84,10 @@ export class InvoicesRepository {
     return Number(row?.total ?? 0);
   }
 
-  /** Ids of the issued credit notes against an invoice, to add up what they credited rate by rate. */
-  async issuedCreditNoteIds(tx: Transaction, companyId: string, invoiceId: string): Promise<string[]> {
+  /** The per-rate amounts printed on the issued credit notes against an invoice, in one query. */
+  async creditedByRate(tx: Transaction, companyId: string, invoiceId: string) {
     const rows = await tx
-      .select({ id: invoices.id })
+      .select({ vatByRate: invoices.vatByRate })
       .from(invoices)
       .where(
         and(
@@ -96,7 +96,7 @@ export class InvoicesRepository {
           ne(invoices.status, "draft"),
         ),
       );
-    return rows.map((row) => row.id);
+    return rows.map((row) => row.vatByRate);
   }
 
   async numberOf(tx: Transaction, companyId: string, id: string): Promise<string | null> {

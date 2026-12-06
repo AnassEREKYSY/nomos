@@ -120,6 +120,14 @@ const snapshots = {
   mentions: jsonb("mentions").$type<{ key: string; text: string }[]>().notNull().default([]),
   /** Whether VAT was charged, frozen when the document is issued or sent. Null while it is a draft. */
   vatCharged: boolean("vat_charged"),
+  /**
+   * VAT per rate exactly as printed. Usually rate × base, but the credit note that uses up what is left at a rate
+   * takes the VAT left, so the credit notes of an invoice add up to its VAT to the cent.
+   */
+  vatByRate: jsonb("vat_by_rate")
+    .$type<{ rateBp: number; baseMinor: number; vatMinor: number }[]>()
+    .notNull()
+    .default([]),
 };
 
 export const quotes = pgTable(

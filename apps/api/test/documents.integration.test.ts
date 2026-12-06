@@ -422,6 +422,85 @@ describe.skipIf(!ownerUrl)("quotes, invoices and credit notes (integration)", ()
       expect(fits.json()).toMatchObject({ subtotalMinor: 40_000, vatMinor: 2_200 });
     });
 
+    it("credits an invoice line by line down to zero, even when each note rounds its VAT up", async () => {
+      const a = await account();
+      const line = { description: "Part", quantity: "1", unitPriceMinor: 3_333, vatRateBp: 2000 };
+      const d = await draft(a, [line, line, line]);
+      const invoice = (await call("POST", `/companies/${a.companyId}/invoices/${d.id}/issue`, a)).json();
+      expect(invoice).toMatchObject({ subtotalMinor: 9_999, vatMinor: 2_000, totalMinor: 11_999 });
+
+      const vats: number[] = [];
+      for (let i = 0; i < 3; i++) {
+        const note = await call("POST", `/companies/${a.companyId}/invoices/${d.id}/credit-notes`, a, {
+          lines: [line],
+        });
+        expect(note.statusCode).toBe(201);
+        const issued = (
+          await call("POST", `/companies/${a.companyId}/invoices/${note.json().id}/issue`, a)
+        ).json();
+        vats.push(issued.vatMinor);
+        expect(issued.vatByRate).toEqual([{ rateBp: 2000, baseMinor: 3_333, vatMinor: issued.vatMinor }]);
+      }
+      // 6,67 + 6,67 + 6,66: the last note takes exactly the VAT left, and the PDF prints the same.
+      expect(vats).toEqual([667, 667, 666]);
+      const after = (await call("GET", `/companies/${a.companyId}/invoices/${d.id}`, a)).json();
+      expect(after).toMatchObject({ status: "cancelled", creditedMinor: 11_999 });
+    });
+
+    it("credits what is left when asked without lines after a partial credit note", async () => {
+      const a = await account();
+      const d = await draft(a);
+      const invoice = (await call("POST", `/companies/${a.companyId}/invoices/${d.id}/issue`, a)).json();
+      const part = (
+        await call("POST", `/companies/${a.companyId}/invoices/${d.id}/credit-notes`, a, {
+          lines: [{ description: "Goodwill", quantity: "1", unitPriceMinor: 10_000, vatRateBp: 2000 }],
+        })
+      ).json();
+      await call("POST", `/companies/${a.companyId}/invoices/${part.id}/issue`, a);
+
+      const rest = await call("POST", `/companies/${a.companyId}/invoices/${d.id}/credit-notes`, a, {});
+      expect(rest.statusCode).toBe(201);
+      expect(rest.json().lines[0].description).toBe(`Solde de la facture ${invoice.number}`);
+      expect(rest.json().totalMinor).toBe(invoice.totalMinor - 12_000);
+      await call("POST", `/companies/${a.companyId}/invoices/${rest.json().id}/issue`, a);
+      expect((await call("GET", `/companies/${a.companyId}/invoices/${d.id}`, a)).json().status).toBe(
+        "cancelled",
+      );
+      // Nothing left: a further request is a conflict, not a zero credit note.
+      expect(
+        (await call("POST", `/companies/${a.companyId}/invoices/${d.id}/credit-notes`, a, {})).statusCode,
+      ).toBe(409);
+    });
+
+    it("issues a credit note even if the client's record has since lost a detail its invoice printed", async () => {
+      const a = await account();
+      const business = (
+        await call("POST", `/companies/${a.companyId}/clients`, a, {
+          kind: "business",
+          name: "Acme",
+          addressLine1: "1 rue de la Paix",
+          postalCode: "75002",
+          city: "Paris",
+        })
+      ).json();
+      const d = (
+        await call("POST", `/companies/${a.companyId}/invoices`, a, { clientId: business.id, lines: LINES })
+      ).json();
+      await call("POST", `/companies/${a.companyId}/invoices/${d.id}/issue`, a);
+      const cleared = await call("PATCH", `/companies/${a.companyId}/clients/${business.id}`, a, {
+        addressLine1: null,
+        postalCode: null,
+        city: null,
+      });
+      expect(cleared.statusCode).toBe(200);
+      const note = (
+        await call("POST", `/companies/${a.companyId}/invoices/${d.id}/credit-notes`, a, {})
+      ).json();
+      const issued = await call("POST", `/companies/${a.companyId}/invoices/${note.id}/issue`, a);
+      expect(issued.statusCode).toBe(200);
+      expect(issued.json().client.addressLines).toContain("1 rue de la Paix");
+    });
+
     it("refuses to credit a draft", async () => {
       const a = await account();
       const d = await draft(a);
