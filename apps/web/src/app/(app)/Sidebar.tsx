@@ -3,7 +3,7 @@
 import type { CompanySummary } from "@nomos/shared";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api, ApiError } from "@/lib/api";
 import styles from "./Sidebar.module.css";
 
@@ -19,8 +19,8 @@ const MAIN = [
   {
     group: "Manage",
     items: [
-      { href: "/soon/clients", label: "Clients" },
-      { href: "/soon/products", label: "Products" },
+      { href: "/clients", label: "Clients" },
+      { href: "/products", label: "Products & services" },
     ],
   },
 ];
@@ -34,6 +34,21 @@ const LATER = [
 export function Sidebar({ company }: { company: CompanySummary }) {
   const pathname = usePathname();
   const [signOutError, setSignOutError] = useState(false);
+  // Phones only: the menu folds into a top bar and opens over the page.
+  const [open, setOpen] = useState(false);
+
+  useEffect(() => setOpen(false), [pathname]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [open]);
+
+  const current = [...MAIN.flatMap((s) => s.items), ...LATER].find((item) => item.href === pathname);
 
   async function signOut() {
     try {
@@ -51,55 +66,84 @@ export function Sidebar({ company }: { company: CompanySummary }) {
   }
 
   return (
-    <nav className={styles.side} aria-label="Main">
-      <div className={styles.company}>
+    <nav className={styles.side} aria-label="Main" data-open={open}>
+      <div className={styles.bar}>
         <span aria-hidden="true" className={styles.mark}>
           {company.legalName.slice(0, 1).toUpperCase()}
         </span>
-        <span className={styles.companyName}>
-          {company.legalName}
-          <span className={styles.companyMeta}>
-            {company.legalFormName} · {company.countryCode === "FR" ? "France" : company.countryCode}
-          </span>
-        </span>
-      </div>
-      {MAIN.map((section) => (
-        <div key={section.group}>
-          <div className={styles.group}>{section.group}</div>
-          {section.items.map((item) => (
-            <Link
-              key={item.href}
-              href={item.href}
-              className={styles.link}
-              aria-current={pathname === item.href ? "page" : undefined}
-            >
-              {item.label}
-            </Link>
-          ))}
-        </div>
-      ))}
-      <div className={styles.group}>Coming soon</div>
-      {LATER.map((item) => (
-        <Link
-          key={item.href}
-          href={item.href}
-          className={`${styles.link} ${styles.later}`}
-          aria-current={pathname === item.href ? "page" : undefined}
+        <span className={styles.barTitle}>{current?.label ?? company.legalName}</span>
+        <button
+          type="button"
+          className={styles.menuButton}
+          aria-expanded={open}
+          aria-controls="main-menu"
+          onClick={() => setOpen((value) => !value)}
         >
-          {item.label}
-          <span className={styles.soon}>Soon</span>
-        </Link>
-      ))}
-      {signOutError ? (
-        <p role="alert" className={styles.signOutError}>
-          We couldn't sign you out. Check your connection and try again.
-        </p>
-      ) : null}
-      <div className={styles.foot}>
-        <span className={styles.word}>nomos</span>
-        <button type="button" className={styles.signOut} onClick={signOut}>
-          Sign out
+          <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
+            {open ? (
+              <path d="M4 4l10 10m0-10L4 14" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+            ) : (
+              <path
+                d="M3 5h12M3 9h12M3 13h12"
+                stroke="currentColor"
+                strokeWidth="1.7"
+                strokeLinecap="round"
+              />
+            )}
+          </svg>
+          {open ? "Close" : "Menu"}
         </button>
+      </div>
+      <div id="main-menu" className={styles.menu}>
+        <div className={styles.company}>
+          <span aria-hidden="true" className={styles.mark}>
+            {company.legalName.slice(0, 1).toUpperCase()}
+          </span>
+          <span className={styles.companyName}>
+            {company.legalName}
+            <span className={styles.companyMeta}>
+              {company.legalFormName} · {company.countryCode === "FR" ? "France" : company.countryCode}
+            </span>
+          </span>
+        </div>
+        {MAIN.map((section) => (
+          <div key={section.group}>
+            <div className={styles.group}>{section.group}</div>
+            {section.items.map((item) => (
+              <Link
+                key={item.href}
+                href={item.href}
+                className={styles.link}
+                aria-current={pathname === item.href ? "page" : undefined}
+              >
+                {item.label}
+              </Link>
+            ))}
+          </div>
+        ))}
+        <div className={styles.group}>Coming soon</div>
+        {LATER.map((item) => (
+          <Link
+            key={item.href}
+            href={item.href}
+            className={`${styles.link} ${styles.later}`}
+            aria-current={pathname === item.href ? "page" : undefined}
+          >
+            {item.label}
+            <span className={styles.soon}>Soon</span>
+          </Link>
+        ))}
+        {signOutError ? (
+          <p role="alert" className={styles.signOutError}>
+            We couldn't sign you out. Check your connection and try again.
+          </p>
+        ) : null}
+        <div className={styles.foot}>
+          <span className={styles.word}>nomos</span>
+          <button type="button" className={styles.signOut} onClick={signOut}>
+            Sign out
+          </button>
+        </div>
       </div>
     </nav>
   );
