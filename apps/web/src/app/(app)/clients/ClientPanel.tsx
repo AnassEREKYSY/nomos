@@ -56,6 +56,7 @@ function toDraft(client: Client | null, country: string): Draft {
   };
 }
 
+/** The fields that show their own error message. Any other issue goes in the alert at the top. */
 function shownFields(isBusiness: boolean, frenchBusiness: boolean): Set<string> {
   const fields = [
     "name",
@@ -66,7 +67,6 @@ function shownFields(isBusiness: boolean, frenchBusiness: boolean): Set<string> 
     "postalCode",
     "city",
     "addressCountryCode",
-    "notes",
   ];
   if (isBusiness) fields.push("vatNumber");
   if (frenchBusiness) fields.push("siren");
@@ -141,6 +141,7 @@ export function ClientPanel({
     const body: CreateClientInput = {
       ...draft,
       siren: frenchBusiness ? draft.siren : "",
+      addressCountryCode: draft.addressCountryCode || null,
       vatNumber: isBusiness ? draft.vatNumber : "",
     };
     try {
@@ -315,8 +316,10 @@ export function ClientPanel({
           <Field
             label="Postal code"
             autoComplete="off"
+            maxLength={20}
             value={draft.postalCode}
             onChange={set("postalCode")}
+            error={fieldError("postalCode")}
           />
           <Field
             label="City"
@@ -334,6 +337,8 @@ export function ClientPanel({
             className={fieldStyles.input}
             value={draft.addressCountryCode}
             onChange={set("addressCountryCode")}
+            aria-invalid={fieldError("addressCountryCode") ? true : undefined}
+            aria-describedby={fieldError("addressCountryCode") ? "client-country-error" : undefined}
           >
             <option value="">—</option>
             {countries.map(([code, name]) => (
@@ -342,6 +347,11 @@ export function ClientPanel({
               </option>
             ))}
           </select>
+          {fieldError("addressCountryCode") ? (
+            <span id="client-country-error" className={fieldStyles.error}>
+              {fieldError("addressCountryCode")}
+            </span>
+          ) : null}
         </div>
 
         {isBusiness ? (
@@ -364,7 +374,6 @@ export function ClientPanel({
             className={`${fieldStyles.input} ${fieldStyles.textarea}`}
             rows={3}
             maxLength={2000}
-            aria-invalid={fieldError("notes") ? true : undefined}
             value={draft.notes}
             onChange={set("notes")}
           />

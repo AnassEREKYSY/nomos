@@ -115,7 +115,8 @@ export function ProductPanel({
   }
 
   const formId = "product-form";
-  const shown = new Set(["name", "unitPriceMinor", "description", "unit", "vatRateBp"]);
+  // The fields that show their own error message. Any other issue goes in the alert at the top.
+  const shown = new Set(["name", "unitPriceMinor"]);
   const unshown = error?.issues.filter((issue) => !shown.has(issue.field)) ?? [];
   const generalError = error
     ? error.issues.length === 0
@@ -169,7 +170,6 @@ export function ProductPanel({
             className={`${fieldStyles.input} ${fieldStyles.textarea}`}
             rows={3}
             maxLength={2000}
-            aria-invalid={error?.forField("description") ? true : undefined}
             value={description}
             onChange={(event) => setDescription(event.target.value)}
           />
