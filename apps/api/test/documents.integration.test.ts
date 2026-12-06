@@ -621,6 +621,47 @@ describe.skipIf(!ownerUrl)("quotes, invoices and credit notes (integration)", ()
     });
   });
 
+  describe("PDF", () => {
+    it("downloads an issued invoice as a PDF named after its number, and a draft as a watermarked one", async () => {
+      const a = await account();
+      const d = await draft(a);
+      const draftPdf = await call("GET", `/companies/${a.companyId}/invoices/${d.id}/pdf`, a);
+      expect(draftPdf.statusCode).toBe(200);
+      expect(draftPdf.headers["content-disposition"]).toBe('attachment; filename="brouillon.pdf"');
+      await call("POST", `/companies/${a.companyId}/invoices/${d.id}/issue`, a);
+      const pdf = await call("GET", `/companies/${a.companyId}/invoices/${d.id}/pdf`, a);
+      expect(pdf.statusCode).toBe(200);
+      expect(pdf.headers["content-type"]).toBe("application/pdf");
+      // Personal data, and a draft changes: never kept by the browser or a shared cache.
+      expect(pdf.headers["cache-control"]).toBe("private, no-store");
+      expect(pdf.headers["x-content-type-options"]).toBe("nosniff");
+      expect(pdf.headers["content-disposition"]).toBe(`attachment; filename="F-${YEAR}-00001.pdf"`);
+      expect(pdf.rawPayload.subarray(0, 5).toString()).toBe("%PDF-");
+    });
+
+    it("limits PDF renders per session", async () => {
+      const a = await account();
+      const d = await draft(a);
+      const codes: number[] = [];
+      for (let i = 0; i < 31; i++) {
+        codes.push((await call("GET", `/companies/${a.companyId}/invoices/${d.id}/pdf`, a)).statusCode);
+      }
+      expect(codes.slice(0, 30).every((code) => code === 200)).toBe(true);
+      expect(codes[30]).toBe(429);
+    });
+
+    it("downloads a quote, and never another company's document", async () => {
+      const a = await account();
+      const b = await account();
+      const q = (
+        await call("POST", `/companies/${a.companyId}/quotes`, a, { clientId: a.clientId, lines: LINES })
+      ).json();
+      expect((await call("GET", `/companies/${a.companyId}/quotes/${q.id}/pdf`, a)).statusCode).toBe(200);
+      expect((await call("GET", `/companies/${b.companyId}/quotes/${q.id}/pdf`, b)).statusCode).toBe(404);
+      expect((await call("GET", `/companies/${a.companyId}/quotes/${q.id}/pdf`, b)).statusCode).toBe(403);
+    });
+  });
+
   describe("lists and isolation", () => {
     it("lists newest first, filters by status, searches by number or client, and pages", async () => {
       const a = await account();

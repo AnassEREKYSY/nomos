@@ -18,6 +18,7 @@
     "@fastify/cookie": "^11.1.5",
     "@fastify/helmet": "^13.0.0",
     "@fastify/rate-limit": "^11.3.0",
+    "@fontsource/instrument-sans": "^5.3.0",
     "@nestjs/common": "^12.6.3",
     "@nestjs/core": "^12.6.3",
     "@nestjs/platform-fastify": "^12.6.3",
@@ -25,7 +26,9 @@
     "@nomos/shared": "workspace:*",
     "drizzle-orm": "^0.45.4",
     "fastify": "^5.12.8",
+    "fontkit": "^2.0.4",
     "ioredis": "^6.1.1",
+    "pdfkit": "^0.17.2",
     "pg": "^8.23.1",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.2",
@@ -34,10 +37,13 @@
   "devDependencies": {
     "@nestjs/testing": "^12.6.3",
     "@swc/core": "^1.13.0",
+    "@types/fontkit": "^2.0.9",
     "@types/node": "^22.15.0",
+    "@types/pdfkit": "^0.17.7",
     "@types/pg": "^8.23.1",
     "concurrently": "^9.2.0",
     "drizzle-kit": "^0.31.11",
+    "pdfjs-dist": "^6.5.438",
     "unplugin-swc": "^1.5.5",
     "vitest": "^5.1.2"
   }

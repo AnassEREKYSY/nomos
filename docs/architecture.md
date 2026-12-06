@@ -122,6 +122,15 @@ Security is layered so that one mistake does not expose data.
 - **Document numbers** come from a gapless sequence (`nextSequenceValue`) that the API takes inside the transaction that issues the document. A rollback returns the number, concurrent issuers wait for each other. The database guarantees a number is unique per company.
 - **Dates** that are legal facts (issue date, due date, the day a payment was received) are `date`; system events (issued at, created at) are `timestamptz`.
 
+## Documents as PDF
+
+- **Source of truth**: a PDF is rendered from the document as the API returns it. An issued one prints its frozen parties, mentions and per-rate VAT (`vat_by_rate`, the legal amount), so a reprint is identical. Drafts carry a "BROUILLON" watermark and no number.
+- **Language**: the document follows the law of its country, so a French company's documents are in French; labels live in one table per language.
+- **Font**: Instrument Sans with its latin and latin-ext subsets merged (`apps/api/assets/fonts`, built by `scripts/build-fonts.py`, SIL Open Font License), so names in Polish, Czech, Romanian or Turkish print as written. A character the font lacks prints as its plain form ("½" → "1/2") or a visible "?", and is logged; nothing is dropped silently. The Docker image must ship `assets/`.
+- **Layout**: a row is as tall as its tallest cell; amounts never wrap, they shrink to fit; page numbers on every page when there is more than one.
+- **Credit notes** print their amounts as positive under the title "AVOIR", with the number of the invoice they correct.
+- **Delivery**: `Cache-Control: private, no-store`, a file name made only of `[A-Za-z0-9._-]`, and 30 renders a minute per session.
+
 ## Performance
 
 - Every tenant query path is indexed: lists by company (status, due date, issue date, name), lines by their parent, payments by invoice. _In place._
