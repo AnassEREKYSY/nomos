@@ -36,6 +36,13 @@
       "when": 1796478011945,
       "tag": "0004_auth_privileges",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796563762266,
+      "tag": "0005_catalog_search",
+      "breakpoints": true
     }
   ]
 }
