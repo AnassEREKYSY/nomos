@@ -1,8 +1,11 @@
-import { Body, Controller, Get, Param, Post, Req, UseGuards } from "@nestjs/common";
+import { Body, Controller, Get, Param, Post, Put, Req, UseGuards } from "@nestjs/common";
 import {
+  type CompanyProfile,
+  type CompanyProfileInput,
   type CompanySummary,
   type CreateCompanyInput,
   type ResolvedRules,
+  companyProfileSchema,
   createCompanySchema,
 } from "@nomos/shared";
 import { ZodValidationPipe } from "../../common/zod-validation.pipe.js";
@@ -33,5 +36,22 @@ export class CompaniesController {
   @UseGuards(CompanyGuard)
   rules(@Req() request: CompanyRequest, @Param("companyId") _companyId: string): Promise<ResolvedRules> {
     return this.companies.rulesFor(request.user.id, request.companyId);
+  }
+
+  /** The company's details and what is still missing before documents can be issued. */
+  @Get(":companyId/profile")
+  @UseGuards(CompanyGuard)
+  profile(@Req() request: CompanyRequest, @Param("companyId") _companyId: string): Promise<CompanyProfile> {
+    return this.companies.profile(request.user.id, request.companyId);
+  }
+
+  @Put(":companyId/profile")
+  @UseGuards(CompanyGuard)
+  updateProfile(
+    @Req() request: CompanyRequest,
+    @Param("companyId") _companyId: string,
+    @Body(new ZodValidationPipe(companyProfileSchema)) body: CompanyProfileInput,
+  ): Promise<CompanyProfile> {
+    return this.companies.updateProfile(request.user.id, request.companyId, body);
   }
 }
