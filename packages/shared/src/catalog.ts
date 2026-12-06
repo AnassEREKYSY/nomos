@@ -33,10 +33,15 @@ const clientFields = {
   postalCode: optionalText(20),
   city: optionalText(100),
   addressCountryCode: z
-    .string()
-    .trim()
-    .toUpperCase()
-    .regex(/^[A-Z]{2}$/, "Use a 2-letter country code")
+    .union([
+      z.literal(""),
+      z
+        .string()
+        .trim()
+        .toUpperCase()
+        .regex(/^[A-Z]{2}$/, "Use a 2-letter country code"),
+    ])
+    .transform((value) => (value === "" ? null : value))
     .nullable()
     .optional(),
   vatNumber: optionalText(32),
