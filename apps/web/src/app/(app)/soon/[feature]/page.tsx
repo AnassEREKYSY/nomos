@@ -26,11 +26,6 @@ const FEATURES: Record<string, Feature> = {
     heading: "Everything your accountant needs, in one file",
     text: "Export invoices, payments and VAT as CSV or Excel at the end of each month.",
   },
-  quotes: {
-    title: "Quotes",
-    heading: "Quotes are on the way",
-    text: "Create quotes and turn them into invoices in one click.",
-  },
   reminders: {
     title: "Payment reminders",
     heading: "Reminders that go out on their own",

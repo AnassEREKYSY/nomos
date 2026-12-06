@@ -12,7 +12,7 @@ const MAIN = [
     group: "Get paid",
     items: [
       { href: "/invoices", label: "Client invoices" },
-      { href: "/soon/quotes", label: "Quotes" },
+      { href: "/quotes", label: "Quotes" },
       { href: "/soon/reminders", label: "Payment reminders" },
     ],
   },
@@ -21,6 +21,7 @@ const MAIN = [
     items: [
       { href: "/clients", label: "Clients" },
       { href: "/products", label: "Products & services" },
+      { href: "/settings/company", label: "Company details" },
     ],
   },
 ];
@@ -51,7 +52,8 @@ export function Sidebar({ company }: { company: CompanySummary }) {
     return () => document.removeEventListener("keydown", onKey, true);
   }, [open]);
 
-  const current = [...MAIN.flatMap((s) => s.items), ...LATER].find((item) => item.href === pathname);
+  const isCurrent = (href: string) => pathname === href || pathname.startsWith(`${href}/`);
+  const current = [...MAIN.flatMap((s) => s.items), ...LATER].find((item) => isCurrent(item.href));
 
   async function signOut() {
     try {
@@ -117,7 +119,7 @@ export function Sidebar({ company }: { company: CompanySummary }) {
                 key={item.href}
                 href={item.href}
                 className={styles.link}
-                aria-current={pathname === item.href ? "page" : undefined}
+                aria-current={isCurrent(item.href) ? "page" : undefined}
                 onClick={() => setOpen(false)}
               >
                 {item.label}
