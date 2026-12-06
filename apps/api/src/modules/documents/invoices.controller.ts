@@ -10,6 +10,7 @@ import {
   Put,
   Query,
   Req,
+  StreamableFile,
   UseGuards,
 } from "@nestjs/common";
 import {
@@ -27,6 +28,7 @@ import { ZodValidationPipe } from "../../common/zod-validation.pipe.js";
 import { SessionGuard } from "../auth/session.guard.js";
 import { CompanyGuard, type CompanyRequest } from "../companies/company.guard.js";
 import { InvoicesService } from "./invoices.service.js";
+import { pdfFile } from "./pdf/pdf-file.js";
 
 const scopeOf = (request: CompanyRequest) => ({ companyId: request.companyId, userId: request.user.id });
 
@@ -85,5 +87,15 @@ export class InvoicesController {
     @Body(new ZodValidationPipe(creditNoteSchema)) body: CreditNoteInput,
   ): Promise<Invoice> {
     return this.invoices.createCreditNote(scopeOf(request), id, body);
+  }
+
+  /** The PDF, from the frozen document once issued. A draft gets a watermark. */
+  @Get(":invoiceId/pdf")
+  async pdf(
+    @Req() request: CompanyRequest,
+    @Param("invoiceId", ParseUUIDPipe) id: string,
+  ): Promise<StreamableFile> {
+    const doc = await this.invoices.get(scopeOf(request), id);
+    return pdfFile({ ...doc, type: "invoice" });
   }
 }
