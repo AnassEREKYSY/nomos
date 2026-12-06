@@ -31,3 +31,4 @@ Thumbs.db
 # test artifacts
 playwright-report/
 test-results/
+dump.rdb

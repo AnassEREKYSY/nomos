@@ -24,18 +24,18 @@ flowchart LR
   worker -.->|SMTP / API| mail[Email provider]
 ```
 
-| Part                                                    | Job                                                                                                                                     | Never does                                           | Status                                                                         |
-| ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- | ------------------------------------------------------------------------------ |
-| **Web** (`apps/web`)                                    | Screens, forms, the invoice preview. Server components call the API with the user's session cookie.                                     | Hold business rules or talk to the database.         | Skeleton in place. Screens planned (Sprints 1-4).                              |
-| **API** (`apps/api`)                                    | Authentication, authorization, business rules, the rules engine, PDF generation.                                                        | Trust the client for amounts, numbers or tenant.     | Skeleton, health check and data layer in place. Modules planned (Sprints 1-4). |
-| **Worker** (same codebase as the API, separate process) | Reminder emails, PDF rendering for emails, scheduled jobs.                                                                              | Serve HTTP.                                          | Planned (Sprint 4).                                                            |
-| **PostgreSQL**                                          | The source of truth. Enforces tenant isolation, cross-tenant references, immutability of issued invoices and unique numbers on its own. | Depend on the API being bug-free to stay consistent. | In place.                                                                      |
-| **Redis**                                               | Cache for rule sets and dashboards, sessions, rate-limit counters, job queues.                                                          | Hold anything that can't be rebuilt from PostgreSQL. | Local dev service only. Usage planned (Sprints 1-4).                           |
-| **Shared** (`packages/shared`)                          | Zod schemas, money and numbering helpers, the rules engine contract. Used by web and API.                                               | Import anything from an app.                         | In place.                                                                      |
+| Part                                                    | Job                                                                                                                                     | Never does                                           | Status                                                                                      |
+| ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| **Web** (`apps/web`)                                    | Screens, forms, the invoice preview. Server components call the API with the user's session cookie.                                     | Hold business rules or talk to the database.         | Sign-in and onboarding in place. Clients and products in Sprint 2, invoices in Sprints 3-4. |
+| **API** (`apps/api`)                                    | Authentication, authorization, business rules, the rules engine, PDF generation.                                                        | Trust the client for amounts, numbers or tenant.     | Auth, companies, rules, clients and products in place. Invoices planned (Sprints 3-4).      |
+| **Worker** (same codebase as the API, separate process) | Reminder emails, PDF rendering for emails, scheduled jobs.                                                                              | Serve HTTP.                                          | Planned (Sprint 4).                                                                         |
+| **PostgreSQL**                                          | The source of truth. Enforces tenant isolation, cross-tenant references, immutability of issued invoices and unique numbers on its own. | Depend on the API being bug-free to stay consistent. | In place.                                                                                   |
+| **Redis**                                               | Cache for rule sets and dashboards, sessions, rate-limit counters, job queues.                                                          | Hold anything that can't be rebuilt from PostgreSQL. | Rate limits and cache in place. Job queues planned (Sprint 4).                              |
+| **Shared** (`packages/shared`)                          | Zod schemas, money and numbering helpers, the rules engine contract. Used by web and API.                                               | Import anything from an app.                         | In place.                                                                                   |
 
 ## Inside the API
 
-_Planned layout (Sprint 1 onward). Today the API has `config/`, `database/` and a health check._
+_`auth`, `companies`, `rules`, `reference`, `clients` and `products` exist today; the other modules are planned._
 
 The API is split by business area, not by technical layer. Each module owns its routes, its use cases and its data access, and talks to other modules through their public service only.
 
@@ -47,8 +47,8 @@ apps/api/src/
     auth/          sign-up, sign-in, sessions, lockout
     companies/     onboarding, company profile, members
     rules/         resolves the rules in force for a company on a date
-    clients/
-    products/
+    clients/       who the company bills: search, archive, one active client per SIREN
+    products/      the catalogue of prices and VAT rates that invoice lines copy
     quotes/
     invoices/      drafts, issuing, credit notes, PDF
     payments/
@@ -89,13 +89,13 @@ Security is layered so that one mistake does not expose data.
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------- |
 | **Edge**          | Nginx terminates TLS, enforces HSTS, limits request rates and body size.                                                                                                                                                                                                                                                                                     | Planned (Sprint 5).                     |
 | **Web**           | Baseline headers: nosniff, frame deny, referrer and permissions policies, HSTS in production.                                                                                                                                                                                                                                                                | In place.                               |
-| **Web**           | Strict Content Security Policy with nonces, no `dangerouslySetInnerHTML`, httpOnly + Secure + SameSite cookies, CSRF token on every mutation.                                                                                                                                                                                                                | Planned (Sprint 1).                     |
+| **Web**           | Strict Content Security Policy with nonces, no `dangerouslySetInnerHTML`, httpOnly + Secure + SameSite cookies, Origin check on every mutation.                                                                                                                                                                                                              | In place.                               |
 | **API**           | Env validated once at boot, Helmet headers, CORS limited to the web origin, 1 MB body limit, trusted proxies explicit (none by default).                                                                                                                                                                                                                     | In place.                               |
-| **API**           | Zod validation on every input, Argon2id passwords, account lockout, Redis-backed rate limits.                                                                                                                                                                                                                                                                | Planned (Sprint 1).                     |
-| **Authorization** | Every request resolves the user and checks their membership and role in the company before setting the tenant context.                                                                                                                                                                                                                                       | Planned (Sprint 1).                     |
+| **API**           | Zod validation on every input, Argon2id passwords, account lockout, Redis-backed rate limits.                                                                                                                                                                                                                                                                | In place.                               |
+| **Authorization** | Every request resolves the user and checks their membership in the company before setting the tenant context. Per-role limits come with team invitations.                                                                                                                                                                                                    | In place.                               |
 | **Database**      | The API logs in as its own role, member of `nomos_app`. Row-level security filters every tenant table on `app.company_id`, set per transaction; missing context returns no rows. Composite foreign keys stop a row from pointing at another company's data. Invoices start as drafts, issued invoices are frozen by a trigger, the audit log is append-only. | In place, covered by integration tests. |
 | **Secrets**       | Never in the repository; every pull request is scanned by the GitGuardian app.                                                                                                                                                                                                                                                                               | In place.                               |
-| **Secrets**       | Bank details encrypted by the API (AES-256-GCM) before storage.                                                                                                                                                                                                                                                                                              | Planned (Sprint 1).                     |
+| **Secrets**       | Bank details encrypted by the API (AES-256-GCM) before storage.                                                                                                                                                                                                                                                                                              | Planned (Sprint 3).                     |
 
 ## Money, numbers and dates
 
@@ -107,7 +107,8 @@ Security is layered so that one mistake does not expose data.
 ## Performance
 
 - Every tenant query path is indexed: lists by company (status, due date, issue date, name), lines by their parent, payments by invoice. _In place._
-- Rule sets change a few times a year: they will be cached in Redis and invalidated on write. _Planned (Sprint 1)._
+- Rule sets change a few times a year: they are cached per country, company type and day. _In place._
+- Client and product lists page by keyset (name, id), so page 100 costs the same as page 1, and search by any part of a name through trigram indexes. _In place._
 - Dashboard figures computed in SQL and cached briefly per company. _Planned (Sprint 4)._
 - PDFs and emails produced by the worker, so the API answers fast. _Planned (Sprint 4)._
 - Load tests (k6) against the main paths before release. _Planned (Sprint 5)._

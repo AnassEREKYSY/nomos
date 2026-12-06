@@ -45,6 +45,12 @@ export const clients = pgTable(
   },
   (t) => [
     index("clients_company_name_idx").on(t.companyId, t.name),
+    // Search by any part of the name, within one company (btree_gin lets company_id join the GIN index).
+    index("clients_company_name_trgm_idx").using("gin", t.companyId, sql`${t.name} gin_trgm_ops`),
+    // One active client per SIREN in a company. Archived ones don't count, so a client can be re-created.
+    uniqueIndex("clients_company_siren_uq")
+      .on(t.companyId, sql`(${t.identifiers} ->> 'siren')`)
+      .where(sql`${t.archivedAt} IS NULL AND ${t.identifiers} ? 'siren'`),
     // Target of composite foreign keys: a row can only point to a client of its own company.
     unique("clients_company_id_uq").on(t.companyId, t.id),
   ],
@@ -66,6 +72,7 @@ export const products = pgTable(
   },
   (t) => [
     index("products_company_name_idx").on(t.companyId, t.name),
+    index("products_company_name_trgm_idx").using("gin", t.companyId, sql`${t.name} gin_trgm_ops`),
     check("products_price_ck", sql`${t.unitPriceMinor} >= 0`),
     check("products_vat_ck", sql`${t.vatRateBp} BETWEEN 0 AND 10000`),
   ],
