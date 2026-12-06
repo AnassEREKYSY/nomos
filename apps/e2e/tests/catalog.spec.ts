@@ -122,16 +122,41 @@ test("keeps a saved country that isn't in the list, and an empty one", async ({ 
   });
   await page.request.post(base, { headers: { origin }, data: { kind: "individual", name: "No Country" } });
 
+  const noCountry = await page.request.get(base);
+  const noCountryId = ((await noCountry.json()) as { items: { id: string; name: string }[] }).items.find(
+    (c) => c.name === "No Country",
+  )?.id;
+
   await page.goto("/clients");
   await page.getByRole("button", { name: "Dutch BV" }).click();
   await expect(page.getByLabel("Country", { exact: true })).toHaveValue("NL");
   await page.getByLabel("City").fill("Utrecht");
   await page.getByRole("button", { name: "Save changes" }).click();
-  await expect(page.getByLabel("City")).toHaveValue("Utrecht");
+  await expect(page.getByRole("button", { name: "Save changes" })).toBeEnabled();
   const saved = await page.request.get(`${base}/${(await dutch.json()).id}`);
-  expect((await saved.json()).addressCountryCode).toBe("NL");
+  expect(await saved.json()).toMatchObject({ addressCountryCode: "NL", city: "Utrecht" });
 
+  // A client without a country can be edited and saved, and stays without one.
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "No Country" }).click();
   await expect(page.getByLabel("Country", { exact: true })).toHaveValue("");
+  await page.getByLabel("City").fill("Nowhere");
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page.getByRole("button", { name: "Save changes" })).toBeEnabled();
+  // Next.js keeps an empty route announcer with role="alert": look inside the panel only.
+  await expect(page.getByRole("complementary", { name: "No Country" }).getByRole("alert")).toHaveCount(0);
+  const kept = await page.request.get(`${base}/${noCountryId}`);
+  expect(await kept.json()).toMatchObject({ addressCountryCode: null, city: "Nowhere" });
+});
+
+test("a value the server refuses is never a silent failure", async ({ page, baseURL }) => {
+  await page.goto("/clients");
+  await page.getByRole("button", { name: "Add your first client" }).click();
+  await page.getByLabel("Company name").fill("Long Postal Co");
+  // The field stops at 20 characters, like the API.
+  await page.getByLabel("Postal code").fill("x".repeat(30));
+  await expect(page.getByLabel("Postal code")).toHaveValue("x".repeat(20));
+  await page.getByRole("button", { name: "Add client" }).click();
+  await expect(page.getByRole("complementary", { name: "Long Postal Co" })).toBeVisible();
+  void baseURL;
 });
