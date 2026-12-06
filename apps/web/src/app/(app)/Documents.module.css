@@ -643,3 +643,19 @@
   flex-wrap: wrap;
   gap: 14px;
 }
+
+.lineError {
+  grid-column: 1 / -1;
+  flex-basis: 100%;
+  font-size: 13px;
+  color: var(--danger-ink);
+}
+
+.form > .fieldset {
+  gap: 22px;
+}
+
+button.pdfLink {
+  font-family: var(--font);
+  cursor: pointer;
+}

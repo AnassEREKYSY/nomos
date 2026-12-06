@@ -14,7 +14,7 @@ import {
 } from "@nomos/shared";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/Button";
 import { parseAmount } from "@/lib/amount";
 import { api, ApiError, type FieldIssue } from "@/lib/api";
@@ -54,14 +54,24 @@ function toRows(doc: Doc): Row[] {
 }
 
 /** A row as the API wants it, or why it can't be sent yet. */
-function readRow(row: Row): { line: LineInput | null; quantityError?: string; priceError?: string } {
+interface RowState {
+  line: LineInput | null;
+  descriptionError?: string;
+  quantityError?: string;
+  priceError?: string;
+}
+
+function readRow(row: Row): RowState {
   const quantity = row.quantity.trim().replace(",", ".");
+  const descriptionError = row.description.trim() === "" ? "Describe the line" : undefined;
   const milli = quantityToMilli(quantity);
   const price = parseAmount(row.price);
   const quantityError = milli === null ? "Enter a quantity above 0" : undefined;
   const priceError =
     price.kind === "ok" ? undefined : price.kind === "empty" ? "Enter a price" : "Check the price";
-  if (quantityError || priceError || price.kind !== "ok") return { line: null, quantityError, priceError };
+  if (descriptionError || quantityError || priceError || price.kind !== "ok") {
+    return { line: null, descriptionError, quantityError, priceError };
+  }
   return {
     line: {
       description: row.description.trim(),
@@ -118,13 +128,29 @@ export function DocumentEditor({
   const [saved, setSaved] = useState(0);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  /** The API's errors for a line field, as "index.field", until the next edit. */
+  const [serverIssues, setServerIssues] = useState<Record<string, string>>({});
+  /** Rows whose errors are shown: left once, or every row after an attempt to issue. */
+  const [shown, setShown] = useState<Set<string>>(() => new Set());
   const [issueError, setIssueError] = useState<{ message: string; issues: FieldIssue[] } | null>(null);
   const [issuing, setIssuing] = useState(false);
   const [picking, setPicking] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const inFlight = useRef<Promise<boolean> | null>(null);
+  const summary = useRef<HTMLDivElement>(null);
 
-  const edit = () => setVersion((v) => v + 1);
+  // Saving reads the latest edits from refs, never from a render's closure, and runs one request at a time:
+  // the server always ends with the last version typed, in the order it was typed.
+  const versionRef = useRef(0);
+  const savedRef = useRef(0);
+  const running = useRef<Promise<boolean> | null>(null);
+  const latest = useRef<{ body: unknown; valid: boolean }>({ body: null, valid: false });
+  const rowsRef = useRef(rows);
+
+  const edit = () => {
+    versionRef.current += 1;
+    setVersion(versionRef.current);
+    setServerIssues({});
+  };
   const dirty = version !== saved;
 
   // The client's kind decides the business-only mentions of the preview.
@@ -140,56 +166,105 @@ export function DocumentEditor({
 
   const read = useMemo(() => rows.map(readRow), [rows]);
   const valid = read.every((r) => r.line !== null);
-  const lines = read.flatMap((r) => (r.line ? [r.line] : []));
+  const lines = useMemo(() => read.flatMap((r) => (r.line ? [r.line] : [])), [read]);
   const local = useMemo(() => computeTotals(lines, doc.vatCharged), [lines, doc.vatCharged]);
   // Saved and unchanged: the server's totals, which carry the exact VAT of a closing credit note.
   const totals = dirty ? local : doc;
 
-  const body = useCallback(
-    () => ({
-      clientId,
-      notes,
-      lines,
-      ...(isQuote ? { validityDays: term, terms } : isCredit ? {} : { paymentTermDays: term }),
-    }),
-    [clientId, notes, lines, isQuote, isCredit, term, terms],
-  );
+  useLayoutEffect(() => {
+    rowsRef.current = rows;
+    latest.current = {
+      valid,
+      body: {
+        clientId,
+        notes,
+        lines,
+        ...(isQuote ? { validityDays: term, terms } : isCredit ? {} : { paymentTermDays: term }),
+      },
+    };
+  });
 
-  const save = useCallback(async (): Promise<boolean> => {
-    if (!valid) return false;
-    const at = version;
-    setSaving(true);
-    setSaveError(null);
-    const request = (async () => {
-      try {
-        const next = await api<Doc>(`/companies/${companyId}/${resource}/${doc.id}`, {
-          method: "PUT",
-          body: body(),
-        });
-        setDoc(next);
-        setSaved((current) => Math.max(current, at));
-        return true;
-      } catch (caught) {
-        setSaveError(caught instanceof ApiError ? caught.message : "Couldn't save. Check your connection.");
-        return false;
-      } finally {
-        setSaving(false);
+  /**
+   * Saves until the server has the latest version, or a save fails. A save already running is awaited, then the
+   * edits typed meanwhile go out in one more request.
+   */
+  const saveLatest = useCallback(async (): Promise<boolean> => {
+    for (;;) {
+      if (running.current) {
+        await running.current;
+        continue;
       }
-    })();
-    inFlight.current = request;
-    return request;
-  }, [valid, version, companyId, resource, doc.id, body]);
+      const at = versionRef.current;
+      if (savedRef.current >= at) return true;
+      const { body, valid: ready } = latest.current;
+      if (!ready) return false;
+      setSaving(true);
+      setSaveError(null);
+      const request = (async () => {
+        try {
+          const next = await api<Doc>(`/companies/${companyId}/${resource}/${doc.id}`, {
+            method: "PUT",
+            body,
+          });
+          savedRef.current = at;
+          setSaved(at);
+          setDoc(next);
+          return true;
+        } catch (caught) {
+          if (caught instanceof ApiError) {
+            const byField: Record<string, string> = {};
+            for (const issue of caught.issues) {
+              const match = /^lines\.(\d+)\.(\w+)$/.exec(issue.field);
+              if (match) byField[`${match[1]}.${match[2]}`] = issue.message;
+            }
+            setServerIssues(byField);
+            setShown(new Set(rowsRef.current.map((row) => row.key)));
+            setSaveError(
+              Object.keys(byField).length > 0
+                ? "Some lines can't be saved: see the messages below them."
+                : caught.message,
+            );
+          } else {
+            setSaveError("Couldn't save. Check your connection.");
+          }
+          return false;
+        } finally {
+          running.current = null;
+          setSaving(false);
+        }
+      })();
+      running.current = request;
+      if (!(await request)) return false;
+    }
+  }, [companyId, resource, doc.id]);
 
   // Autosave after a pause in typing.
   useEffect(() => {
     if (!dirty || !valid) return;
-    const timer = setTimeout(() => void save(), 900);
+    const timer = setTimeout(() => void saveLatest(), 900);
     return () => clearTimeout(timer);
-  }, [dirty, valid, version, save]);
+  }, [dirty, valid, version, saveLatest]);
+
+  // Leaving with edits not yet on the server asks first.
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+
+  // A refused issue moves focus to the summary of what is wrong.
+  useEffect(() => {
+    if (issueError) summary.current?.focus();
+  }, [issueError]);
 
   function updateRow(key: string, patch: Partial<Row>) {
     setRows((current) => current.map((row) => (row.key === key ? { ...row, ...patch } : row)));
     edit();
+  }
+
+  function reveal(key: string) {
+    setShown((current) => (current.has(key) ? current : new Set(current).add(key)));
   }
 
   function describe(key: string, description: string) {
@@ -228,17 +303,23 @@ export function DocumentEditor({
   async function issue() {
     setIssueError(null);
     if (!valid) {
-      setIssueError({ message: "Some lines are incomplete.", issues: [] });
+      setShown(new Set(rows.map((row) => row.key)));
+      setIssueError({ message: "Some lines are incomplete: see the messages below them.", issues: [] });
       return;
     }
+    // The form is disabled from here: no edit can slip in between the last save and the issue.
     setIssuing(true);
     try {
-      if (inFlight.current) await inFlight.current;
-      if (dirty && !(await save())) return;
+      if (!(await saveLatest()) || savedRef.current !== versionRef.current) {
+        setIssueError({ message: "Your last changes couldn't be saved, so nothing was issued.", issues: [] });
+        return;
+      }
       const action = isQuote ? "send" : "issue";
       await api(`/companies/${companyId}/${resource}/${doc.id}/${action}`, { method: "POST" });
       router.refresh();
     } catch (caught) {
+      // Already issued from another tab: show what is there now.
+      if (caught instanceof ApiError && caught.status === 409) router.refresh();
       setIssueError(
         caught instanceof ApiError
           ? { message: caught.message, issues: caught.issues }
@@ -247,6 +328,11 @@ export function DocumentEditor({
     } finally {
       setIssuing(false);
     }
+  }
+
+  async function openPdf() {
+    // The PDF is rendered from what the server has: save first, so it shows what is on screen.
+    if (await saveLatest()) window.location.assign(pdfHref);
   }
 
   async function remove() {
@@ -301,9 +387,9 @@ export function DocumentEditor({
                 Delete
               </Button>
             )}
-            <a className={styles.pdfLink} href={pdfHref}>
+            <button type="button" className={styles.pdfLink} onClick={openPdf} disabled={issuing}>
               Preview PDF
-            </a>
+            </button>
             <Button onClick={issue} disabled={issuing || doc.lines.length + rows.length === 0}>
               {issuing ? "Issuing…" : issueLabel}
             </Button>
@@ -311,7 +397,7 @@ export function DocumentEditor({
         </div>
 
         {issueError ? (
-          <div role="alert" className={styles.issues}>
+          <div role="alert" className={styles.issues} ref={summary} tabIndex={-1}>
             <strong>{issueError.message}</strong>
             {issueError.issues.length > 0 ? (
               <>
@@ -340,201 +426,224 @@ export function DocumentEditor({
           </p>
         ) : null}
 
-        <section className={styles.section} aria-labelledby="client-title">
-          <h2 id="client-title" className={styles.sectionTitle}>
-            Client
-          </h2>
-          <div className={`${styles.card} ${styles.clientRow}`}>
-            <div className={styles.grow}>
-              <span className={styles.clientName}>{doc.client?.name ?? "—"}</span>
-              <span className={styles.clientMeta}>
-                {doc.client?.addressLines.join(", ") || "No address yet"}
-              </span>
-            </div>
-            {isCredit ? (
-              <span className={styles.note}>Same client as invoice {invoice?.creditedInvoiceNumber}</span>
-            ) : (
-              <Button variant="secondary" onClick={() => setPicking(true)}>
-                Change
-              </Button>
-            )}
-          </div>
-        </section>
-
-        {isCredit ? null : (
-          <section className={styles.row2}>
-            <label className={styles.label}>
-              {isQuote ? "Valid for" : "Payment due"}
-              <select
-                className={styles.select}
-                value={term === null ? "" : String(term)}
-                onChange={(event) => {
-                  setTerm(event.target.value === "" ? null : Number(event.target.value));
-                  edit();
-                }}
-              >
-                <option value="">
-                  {isQuote
-                    ? `${QUOTE_VALIDITY_DEFAULT} days (default)`
-                    : `${rules.payment.defaultTermDays} days (default)`}
-                </option>
-                {termChoices.map((days) => (
-                  <option key={days} value={days}>
-                    {days === 0 ? "On receipt" : `${days} days`}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <div className={styles.label}>
-              {isQuote ? "Valid until" : "Due date"}
-              <span className={`${styles.note} ${styles.inlineValue}`}>
-                {formatDay(addDays(today, effectiveTerm))} if issued today
-              </span>
+        <fieldset className={styles.fieldset} disabled={issuing}>
+          <section className={styles.section} aria-labelledby="client-title">
+            <h2 id="client-title" className={styles.sectionTitle}>
+              Client
+            </h2>
+            <div className={`${styles.card} ${styles.clientRow}`}>
+              <div className={styles.grow}>
+                <span className={styles.clientName}>{doc.client?.name ?? "—"}</span>
+                <span className={styles.clientMeta}>
+                  {doc.client?.addressLines.join(", ") || "No address yet"}
+                </span>
+              </div>
+              {isCredit ? (
+                <span className={styles.note}>Same client as invoice {invoice?.creditedInvoiceNumber}</span>
+              ) : (
+                <Button variant="secondary" onClick={() => setPicking(true)}>
+                  Change
+                </Button>
+              )}
             </div>
           </section>
-        )}
 
-        <section className={styles.section} aria-labelledby="lines-title">
-          <h2 id="lines-title" className={styles.sectionTitle}>
-            Lines
-          </h2>
-          {!doc.vatCharged ? (
-            <p className={styles.note}>
-              VAT isn't charged under your regime: these lines are issued without VAT, and the exemption
-              mention is printed.
-            </p>
-          ) : null}
-          <div className={styles.lines}>
-            {rows.length > 0 ? (
-              <div className={styles.lineHead} data-no-vat={!doc.vatCharged} aria-hidden="true">
-                <span>Description</span>
-                <span>Qty</span>
-                <span>Price{doc.vatCharged ? " excl. VAT" : ""}</span>
-                {doc.vatCharged ? <span>VAT</span> : null}
-                <span className={styles.amount}>Amount</span>
-                <span />
+          {isCredit ? null : (
+            <section className={styles.row2}>
+              <label className={styles.label}>
+                {isQuote ? "Valid for" : "Payment due"}
+                <select
+                  className={styles.select}
+                  value={term === null ? "" : String(term)}
+                  onChange={(event) => {
+                    setTerm(event.target.value === "" ? null : Number(event.target.value));
+                    edit();
+                  }}
+                >
+                  <option value="">
+                    {isQuote
+                      ? `${QUOTE_VALIDITY_DEFAULT} days (default)`
+                      : `${rules.payment.defaultTermDays} days (default)`}
+                  </option>
+                  {termChoices.map((days) => (
+                    <option key={days} value={days}>
+                      {days === 0 ? "On receipt" : `${days} days`}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <div className={styles.label}>
+                {isQuote ? "Valid until" : "Due date"}
+                <span className={`${styles.note} ${styles.inlineValue}`}>
+                  {formatDay(addDays(today, effectiveTerm))} if issued today
+                </span>
               </div>
-            ) : null}
-            <datalist id="catalog-products">
-              {products.map((p) => (
-                <option key={p.id} value={p.name} />
-              ))}
-            </datalist>
-            {rows.map((row, index) => {
-              const state = read[index];
-              const amount = state?.line ? local.lines[lines.indexOf(state.line)]?.subtotalMinor : undefined;
-              const n = index + 1;
-              return (
-                <div key={row.key} className={styles.line} data-no-vat={!doc.vatCharged}>
-                  <div className={styles.cell}>
-                    <input
-                      aria-label={`Line ${n} description`}
-                      list="catalog-products"
-                      value={row.description}
-                      maxLength={500}
-                      placeholder="What did you sell?"
-                      onChange={(event) => describe(row.key, event.target.value)}
-                    />
-                  </div>
-                  <div className={styles.cell}>
-                    <input
-                      aria-label={`Line ${n} quantity`}
-                      inputMode="decimal"
-                      value={row.quantity}
-                      aria-invalid={state?.quantityError ? true : undefined}
-                      title={state?.quantityError}
-                      onChange={(event) => updateRow(row.key, { quantity: event.target.value })}
-                    />
-                  </div>
-                  <div className={styles.cell}>
-                    <input
-                      aria-label={`Line ${n} unit price`}
-                      inputMode="decimal"
-                      value={row.price}
-                      placeholder="0,00"
-                      aria-invalid={state?.priceError && row.price !== "" ? true : undefined}
-                      title={state?.priceError}
-                      onChange={(event) => updateRow(row.key, { price: event.target.value })}
-                    />
-                  </div>
-                  {doc.vatCharged ? (
-                    <div className={styles.cell}>
-                      <select
-                        aria-label={`Line ${n} VAT rate`}
-                        value={row.vatRateBp}
-                        onChange={(event) => updateRow(row.key, { vatRateBp: Number(event.target.value) })}
-                      >
-                        {rates.some((r) => r.rateBp === row.vatRateBp) ? null : (
-                          <option value={row.vatRateBp}>{formatRate(row.vatRateBp)}</option>
-                        )}
-                        {rates.map((rate) => (
-                          <option key={rate.code} value={rate.rateBp}>
-                            {formatRate(rate.rateBp)}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  ) : null}
-                  <span className={styles.amount}>
-                    {amount === undefined ? "—" : formatMoney(amount, doc.currency)}
-                  </span>
-                  <button
-                    type="button"
-                    className={styles.remove}
-                    aria-label={`Remove line ${n}`}
-                    onClick={() => {
-                      setRows((current) => current.filter((r) => r.key !== row.key));
-                      edit();
-                    }}
-                  >
-                    <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
-                      <path
-                        d="M3 3l8 8m0-8l-8 8"
-                        stroke="currentColor"
-                        strokeWidth="1.6"
-                        strokeLinecap="round"
-                      />
-                    </svg>
-                  </button>
-                </div>
-              );
-            })}
-            <button type="button" className={styles.addLine} onClick={addRow}>
-              + Add a line
-            </button>
-          </div>
-        </section>
+            </section>
+          )}
 
-        <section className={styles.section}>
-          <label className={styles.label}>
-            Notes printed on the document
-            <textarea
-              className={styles.textarea}
-              value={notes}
-              maxLength={2000}
-              placeholder="Bank details, a thank-you, the project reference…"
-              onChange={(event) => {
-                setNotes(event.target.value);
-                edit();
-              }}
-            />
-          </label>
-          {isQuote ? (
+          <section className={styles.section} aria-labelledby="lines-title">
+            <h2 id="lines-title" className={styles.sectionTitle}>
+              Lines
+            </h2>
+            {!doc.vatCharged ? (
+              <p className={styles.note}>
+                VAT isn't charged under your regime: these lines are issued without VAT, and the exemption
+                mention is printed.
+              </p>
+            ) : null}
+            <div className={styles.lines}>
+              {rows.length > 0 ? (
+                <div className={styles.lineHead} data-no-vat={!doc.vatCharged} aria-hidden="true">
+                  <span>Description</span>
+                  <span>Qty</span>
+                  <span>Price{doc.vatCharged ? " excl. VAT" : ""}</span>
+                  {doc.vatCharged ? <span>VAT</span> : null}
+                  <span className={styles.amount}>Amount</span>
+                  <span />
+                </div>
+              ) : null}
+              <datalist id="catalog-products">
+                {products.map((p) => (
+                  <option key={p.id} value={p.name} />
+                ))}
+              </datalist>
+              {rows.map((row, index) => {
+                const state = read[index];
+                const amount = state?.line
+                  ? local.lines[lines.indexOf(state.line)]?.subtotalMinor
+                  : undefined;
+                const n = index + 1;
+                // Client checks once the row was left (or after an attempt to issue); the API's checks always.
+                const visible = shown.has(row.key);
+                const errors = {
+                  description:
+                    (visible ? state?.descriptionError : undefined) ?? serverIssues[`${index}.description`],
+                  quantity: (visible ? state?.quantityError : undefined) ?? serverIssues[`${index}.quantity`],
+                  price: (visible ? state?.priceError : undefined) ?? serverIssues[`${index}.unitPriceMinor`],
+                };
+                const messages = [errors.description, errors.quantity, errors.price].filter(Boolean);
+                const errorId = `${row.key}-error`;
+                const fieldProps = (error: string | undefined) => ({
+                  "aria-invalid": error ? true : undefined,
+                  "aria-describedby": error ? errorId : undefined,
+                  onBlur: () => reveal(row.key),
+                });
+                return (
+                  <div key={row.key} className={styles.line} data-no-vat={!doc.vatCharged}>
+                    <div className={styles.cell}>
+                      <input
+                        aria-label={`Line ${n} description`}
+                        list="catalog-products"
+                        value={row.description}
+                        maxLength={500}
+                        placeholder="What did you sell?"
+                        {...fieldProps(errors.description)}
+                        onChange={(event) => describe(row.key, event.target.value)}
+                      />
+                    </div>
+                    <div className={styles.cell}>
+                      <input
+                        aria-label={`Line ${n} quantity`}
+                        inputMode="decimal"
+                        value={row.quantity}
+                        {...fieldProps(errors.quantity)}
+                        onChange={(event) => updateRow(row.key, { quantity: event.target.value })}
+                      />
+                    </div>
+                    <div className={styles.cell}>
+                      <input
+                        aria-label={`Line ${n} unit price`}
+                        inputMode="decimal"
+                        value={row.price}
+                        placeholder="0,00"
+                        {...fieldProps(errors.price)}
+                        onChange={(event) => updateRow(row.key, { price: event.target.value })}
+                      />
+                    </div>
+                    {doc.vatCharged ? (
+                      <div className={styles.cell}>
+                        <select
+                          aria-label={`Line ${n} VAT rate`}
+                          value={row.vatRateBp}
+                          onChange={(event) => updateRow(row.key, { vatRateBp: Number(event.target.value) })}
+                        >
+                          {rates.some((r) => r.rateBp === row.vatRateBp) ? null : (
+                            <option value={row.vatRateBp}>{formatRate(row.vatRateBp)}</option>
+                          )}
+                          {rates.map((rate) => (
+                            <option key={rate.code} value={rate.rateBp}>
+                              {formatRate(rate.rateBp)}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    ) : null}
+                    <span className={styles.amount}>
+                      {amount === undefined ? "—" : formatMoney(amount, doc.currency)}
+                    </span>
+                    <button
+                      type="button"
+                      className={styles.remove}
+                      aria-label={`Remove line ${n}`}
+                      onClick={() => {
+                        setRows((current) => current.filter((r) => r.key !== row.key));
+                        edit();
+                      }}
+                    >
+                      <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+                        <path
+                          d="M3 3l8 8m0-8l-8 8"
+                          stroke="currentColor"
+                          strokeWidth="1.6"
+                          strokeLinecap="round"
+                        />
+                      </svg>
+                    </button>
+                    {messages.length > 0 ? (
+                      <p id={errorId} className={styles.lineError}>
+                        {messages.join(" · ")}
+                      </p>
+                    ) : null}
+                  </div>
+                );
+              })}
+              <button type="button" className={styles.addLine} onClick={addRow}>
+                + Add a line
+              </button>
+            </div>
+          </section>
+
+          <section className={styles.section}>
             <label className={styles.label}>
-              Terms
+              Notes printed on the document
               <textarea
                 className={styles.textarea}
-                value={terms}
+                value={notes}
                 maxLength={2000}
-                placeholder="Deposit, delivery time, conditions of acceptance…"
+                placeholder="Bank details, a thank-you, the project reference…"
                 onChange={(event) => {
-                  setTerms(event.target.value);
+                  setNotes(event.target.value);
                   edit();
                 }}
               />
             </label>
-          ) : null}
-        </section>
+            {isQuote ? (
+              <label className={styles.label}>
+                Terms
+                <textarea
+                  className={styles.textarea}
+                  value={terms}
+                  maxLength={2000}
+                  placeholder="Deposit, delivery time, conditions of acceptance…"
+                  onChange={(event) => {
+                    setTerms(event.target.value);
+                    edit();
+                  }}
+                />
+              </label>
+            ) : null}
+          </section>
+        </fieldset>
       </main>
 
       <aside className={styles.desk} aria-label="Preview">
