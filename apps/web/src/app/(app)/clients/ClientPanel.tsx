@@ -1,0 +1,309 @@
+"use client";
+
+import { type Client, type ClientKind, type CreateClientInput, sirenSchema } from "@nomos/shared";
+import { type FormEvent, useState } from "react";
+import { Alert } from "@/components/Alert";
+import { Button } from "@/components/Button";
+import { Field } from "@/components/Field";
+import fieldStyles from "@/components/Field.module.css";
+import { Panel } from "@/components/Panel";
+import { api, ApiError } from "@/lib/api";
+import styles from "../Catalog.module.css";
+
+const COUNTRIES: [string, string][] = [
+  ["FR", "France"],
+  ["BE", "Belgium"],
+  ["CH", "Switzerland"],
+  ["LU", "Luxembourg"],
+  ["DE", "Germany"],
+  ["ES", "Spain"],
+  ["IT", "Italy"],
+  ["GB", "United Kingdom"],
+  ["MA", "Morocco"],
+  ["US", "United States"],
+];
+
+interface Draft {
+  kind: ClientKind;
+  name: string;
+  siren: string;
+  vatNumber: string;
+  email: string;
+  phone: string;
+  addressLine1: string;
+  addressLine2: string;
+  postalCode: string;
+  city: string;
+  addressCountryCode: string;
+  notes: string;
+}
+
+function toDraft(client: Client | null, country: string): Draft {
+  return {
+    kind: client?.kind ?? "business",
+    name: client?.name ?? "",
+    siren: client?.siren ?? "",
+    vatNumber: client?.vatNumber ?? "",
+    email: client?.email ?? "",
+    phone: client?.phone ?? "",
+    addressLine1: client?.addressLine1 ?? "",
+    addressLine2: client?.addressLine2 ?? "",
+    postalCode: client?.postalCode ?? "",
+    city: client?.city ?? "",
+    addressCountryCode: client?.addressCountryCode ?? country,
+    notes: client?.notes ?? "",
+  };
+}
+
+export function ClientPanel({
+  companyId,
+  companyCountry,
+  client,
+  onClose,
+  onSaved,
+}: {
+  companyId: string;
+  companyCountry: string;
+  client: Client | null;
+  onClose: () => void;
+  onSaved: (client: Client) => void;
+}) {
+  const [draft, setDraft] = useState<Draft>(() => toDraft(client, companyCountry));
+  const [error, setError] = useState<ApiError | null>(null);
+  const [pending, setPending] = useState(false);
+  const [lookup, setLookup] = useState<{ state: "idle" | "loading" | "found" | "none"; message?: string }>({
+    state: "idle",
+  });
+  const isBusiness = draft.kind === "business";
+  const frenchBusiness = isBusiness && draft.addressCountryCode === "FR";
+
+  const set = (key: keyof Draft) => (event: { target: { value: string } }) =>
+    setDraft((current) => ({ ...current, [key]: event.target.value }));
+
+  async function lookUp() {
+    const siren = sirenSchema.safeParse(draft.siren);
+    if (!siren.success) {
+      setLookup({ state: "none", message: siren.error.issues[0]?.message });
+      return;
+    }
+    setLookup({ state: "loading" });
+    try {
+      const found = await api<{
+        legalName: string;
+        addressLine1: string | null;
+        postalCode: string | null;
+        city: string | null;
+      }>(`/reference/siren/${siren.data}`);
+      setDraft((current) => ({
+        ...current,
+        name: found.legalName || current.name,
+        addressLine1: found.addressLine1 ?? current.addressLine1,
+        postalCode: found.postalCode ?? current.postalCode,
+        city: found.city ?? current.city,
+        addressCountryCode: "FR",
+      }));
+      setLookup({ state: "found", message: "Found in the national register · name and address filled in" });
+    } catch (caught) {
+      setLookup({ state: "none", message: caught instanceof ApiError ? caught.message : "Lookup failed" });
+    }
+  }
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setPending(true);
+    setError(null);
+    // An individual has no SIREN or VAT number: send them empty so a switch from business clears them.
+    const body: CreateClientInput = {
+      ...draft,
+      siren: isBusiness ? draft.siren : "",
+      vatNumber: isBusiness ? draft.vatNumber : "",
+    };
+    try {
+      const saved = client
+        ? await api<Client>(`/companies/${companyId}/clients/${client.id}`, { method: "PATCH", body })
+        : await api<Client>(`/companies/${companyId}/clients`, { method: "POST", body });
+      onSaved(saved);
+    } catch (caught) {
+      setError(
+        caught instanceof ApiError ? caught : new ApiError(0, "Something went wrong. Please try again."),
+      );
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function toggleArchive() {
+    if (!client) return;
+    setPending(true);
+    setError(null);
+    try {
+      const saved = await api<Client>(
+        `/companies/${companyId}/clients/${client.id}/${client.archived ? "restore" : "archive"}`,
+        { method: "POST" },
+      );
+      onSaved(saved);
+    } catch (caught) {
+      setError(
+        caught instanceof ApiError ? caught : new ApiError(0, "Something went wrong. Please try again."),
+      );
+    } finally {
+      setPending(false);
+    }
+  }
+
+  const formId = "client-form";
+  const fieldError = (field: string) => error?.forField(field);
+  const generalError = error && error.issues.length === 0 ? error.message : null;
+
+  return (
+    <Panel
+      title={client ? client.name : "New client"}
+      subtitle={client?.archived ? "Archived · hidden from lists and pickers" : undefined}
+      onClose={onClose}
+      footer={
+        <>
+          {client ? (
+            <Button variant="quiet" onClick={toggleArchive} disabled={pending}>
+              {client.archived ? "Restore" : "Archive"}
+            </Button>
+          ) : null}
+          <div className={styles.footActions}>
+            <Button variant="secondary" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button type="submit" form={formId} disabled={pending}>
+              {pending ? "Saving…" : client ? "Save changes" : "Add client"}
+            </Button>
+          </div>
+        </>
+      }
+    >
+      <form id={formId} className={styles.form} onSubmit={submit} noValidate>
+        {generalError ? <Alert>{generalError}</Alert> : null}
+
+        <div className={styles.segmented} role="group" aria-label="Client type">
+          {(["business", "individual"] as const).map((kind) => (
+            <button
+              key={kind}
+              type="button"
+              aria-pressed={draft.kind === kind}
+              onClick={() => setDraft((current) => ({ ...current, kind }))}
+            >
+              {kind === "business" ? "Business" : "Individual"}
+            </button>
+          ))}
+        </div>
+
+        {frenchBusiness ? (
+          <div className={styles.inline}>
+            <Field
+              label="SIREN"
+              inputMode="numeric"
+              autoComplete="off"
+              placeholder="9 digits"
+              value={draft.siren}
+              onChange={set("siren")}
+              error={fieldError("siren")}
+              hint={
+                lookup.state === "found" || lookup.state === "none" ? (
+                  <span className={lookup.state === "found" ? styles.found : styles.notFound}>
+                    {lookup.message}
+                  </span>
+                ) : (
+                  "Optional · fills in the name and address"
+                )
+              }
+            />
+            <Button
+              variant="secondary"
+              onClick={lookUp}
+              disabled={lookup.state === "loading" || draft.siren.trim() === ""}
+            >
+              {lookup.state === "loading" ? "Looking…" : "Fill in"}
+            </Button>
+          </div>
+        ) : null}
+
+        <Field
+          label={isBusiness ? "Company name" : "Full name"}
+          required
+          autoComplete="off"
+          value={draft.name}
+          onChange={set("name")}
+          error={fieldError("name")}
+        />
+
+        <div className={styles.row}>
+          <Field
+            label="Email"
+            type="email"
+            autoComplete="off"
+            value={draft.email}
+            onChange={set("email")}
+            error={fieldError("email")}
+            hint="Where invoices will be sent"
+          />
+          <Field label="Phone" type="tel" autoComplete="off" value={draft.phone} onChange={set("phone")} />
+        </div>
+
+        <p className={styles.section}>Billing address</p>
+        <Field label="Address" autoComplete="off" value={draft.addressLine1} onChange={set("addressLine1")} />
+        <Field
+          label="Address line 2"
+          autoComplete="off"
+          value={draft.addressLine2}
+          onChange={set("addressLine2")}
+        />
+        <div className={styles.row3}>
+          <Field
+            label="Postal code"
+            autoComplete="off"
+            value={draft.postalCode}
+            onChange={set("postalCode")}
+          />
+          <Field label="City" autoComplete="off" value={draft.city} onChange={set("city")} />
+        </div>
+        <div className={fieldStyles.field}>
+          <label htmlFor="client-country">Country</label>
+          <select
+            id="client-country"
+            className={fieldStyles.input}
+            value={draft.addressCountryCode}
+            onChange={set("addressCountryCode")}
+          >
+            {COUNTRIES.map(([code, name]) => (
+              <option key={code} value={code}>
+                {name}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {isBusiness ? (
+          <Field
+            label="VAT number"
+            autoComplete="off"
+            placeholder={draft.addressCountryCode === "FR" ? "FR12345678901" : undefined}
+            value={draft.vatNumber}
+            onChange={set("vatNumber")}
+            error={fieldError("vatNumber")}
+            hint="Printed on invoices to businesses in the EU"
+          />
+        ) : null}
+
+        <div className={fieldStyles.field}>
+          <label htmlFor="client-notes">Private notes</label>
+          <textarea
+            id="client-notes"
+            className={`${fieldStyles.input} ${fieldStyles.textarea}`}
+            rows={3}
+            maxLength={2000}
+            value={draft.notes}
+            onChange={set("notes")}
+          />
+          <span className={fieldStyles.hint}>Only you see these. Never printed.</span>
+        </div>
+      </form>
+    </Panel>
+  );
+}
