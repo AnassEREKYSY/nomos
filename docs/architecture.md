@@ -24,14 +24,14 @@ flowchart LR
   worker -.->|SMTP / API| mail[Email provider]
 ```
 
-| Part                                                    | Job                                                                                                                                     | Never does                                           | Status                                                                                 |
-| ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| **Web** (`apps/web`)                                    | Screens, forms, the invoice preview. Server components call the API with the user's session cookie.                                     | Hold business rules or talk to the database.         | Sign-in, onboarding, clients and products in place. Invoices planned (Sprints 3-4).    |
-| **API** (`apps/api`)                                    | Authentication, authorization, business rules, the rules engine, PDF generation.                                                        | Trust the client for amounts, numbers or tenant.     | Auth, companies, rules, clients and products in place. Invoices planned (Sprints 3-4). |
-| **Worker** (same codebase as the API, separate process) | Reminder emails, PDF rendering for emails, scheduled jobs.                                                                              | Serve HTTP.                                          | Planned (Sprint 4).                                                                    |
-| **PostgreSQL**                                          | The source of truth. Enforces tenant isolation, cross-tenant references, immutability of issued invoices and unique numbers on its own. | Depend on the API being bug-free to stay consistent. | In place.                                                                              |
-| **Redis**                                               | Cache for rule sets and register lookups, rate-limit counters, later job queues. Sessions live in PostgreSQL.                           | Hold anything that can't be rebuilt from PostgreSQL. | Rate limits and cache in place. Job queues planned (Sprint 4).                         |
-| **Shared** (`packages/shared`)                          | Zod schemas, money and numbering helpers, the rules engine contract. Used by web and API.                                               | Import anything from an app.                         | In place.                                                                              |
+| Part                                                    | Job                                                                                                                                     | Never does                                           | Status                                                                                                                        |
+| ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| **Web** (`apps/web`)                                    | Screens, forms, the invoice preview. Server components call the API with the user's session cookie.                                     | Hold business rules or talk to the database.         | Sign-in, onboarding, clients and products in place. Invoices planned (Sprints 3-4).                                           |
+| **API** (`apps/api`)                                    | Authentication, authorization, business rules, the rules engine, PDF generation.                                                        | Trust the client for amounts, numbers or tenant.     | Auth, companies, rules, clients, products, quotes, invoices and credit notes in place. PDF in Sprint 3, payments in Sprint 4. |
+| **Worker** (same codebase as the API, separate process) | Reminder emails, PDF rendering for emails, scheduled jobs.                                                                              | Serve HTTP.                                          | Planned (Sprint 4).                                                                                                           |
+| **PostgreSQL**                                          | The source of truth. Enforces tenant isolation, cross-tenant references, immutability of issued invoices and unique numbers on its own. | Depend on the API being bug-free to stay consistent. | In place.                                                                                                                     |
+| **Redis**                                               | Cache for rule sets and register lookups, rate-limit counters, later job queues. Sessions live in PostgreSQL.                           | Hold anything that can't be rebuilt from PostgreSQL. | Rate limits and cache in place. Job queues planned (Sprint 4).                                                                |
+| **Shared** (`packages/shared`)                          | Zod schemas, money and numbering helpers, the rules engine contract. Used by web and API.                                               | Import anything from an app.                         | In place.                                                                                                                     |
 
 ## Client addresses
 
@@ -49,7 +49,7 @@ address it saw. The API runs with `TRUST_PROXY` set to Nginx's address on the Do
 
 ## Inside the API
 
-_`auth`, `companies`, `rules`, `reference`, `clients` and `products` exist today; the other modules are planned._
+_`auth`, `companies`, `rules`, `reference`, `clients`, `products` and `documents` exist today; the other modules are planned._
 
 The API is split by business area, not by technical layer. Each module owns its routes, its use cases and its data access, and talks to other modules through their public service only.
 
@@ -63,8 +63,7 @@ apps/api/src/
     rules/         resolves the rules in force for a company on a date
     clients/       who the company bills: search, archive, one active client per SIREN
     products/      the catalogue of prices and VAT rates that invoice lines copy
-    quotes/
-    invoices/      drafts, issuing, credit notes, PDF
+    documents/     quotes, invoices and credit notes: drafts, issuing, legal numbering, frozen mentions
     payments/
     reminders/     schedules and sends reminder emails (worker)
     dashboard/
@@ -91,7 +90,7 @@ Each scope is a row in `rule_sets` with a validity period. A narrower scope only
 
 - **Adding a country** = inserting rows. No application code change. Today rule sets are seeded from `seed/france.ts`, so a new country ships with a deploy; an admin write path that validates rule sets is planned.
 - **A yearly update** = closing the current period (`valid_to`) and inserting a new one. Old periods are never edited, and the database refuses overlapping periods.
-- **An issued document** stores the ids of the rule sets it used and the mentions exactly as printed, so it never changes when the rules do.
+- **An issued document** stores the ids of the rule sets it used, the mentions exactly as printed and both parties as they were, so it never changes when the rules, the company or the client do. Sent quotes are frozen the same way, by a trigger like invoices.
 
 Countries not built yet (Belgium, Morocco, the US) exist as rows with `is_available = false`. The web shows them with a "coming soon" page.
 
@@ -115,6 +114,11 @@ Security is layered so that one mistake does not expose data.
 
 - **Money** is an integer number of minor units (cents) everywhere: database, API, JSON. Never floats.
 - **Rates** (VAT, discounts, contributions) are integer basis points: 2000 = 20 %.
+- **Issue dates** are today's date in the company's country (`countries.time_zone`), not the server's: an invoice issued at 00:30 in Paris on 1 January is dated 1 January.
+- **Totals** come from one function in `packages/shared` (`computeTotals`), used by the editor's preview and by the API, which never trusts amounts sent by the browser. VAT is computed per rate on the sum of the lines at that rate, as printed.
+- **VAT regime** is frozen when a document leaves draft (`vat_charged`): a draft keeps the rates the user typed, and the lines are repriced with the regime of the issue day. A credit note always uses the regime of its invoice.
+- **Credit notes** stay with the client of their invoice, print its client snapshot, only credit rates the invoice charged, and never more base per rate than what is left to credit. Each document stores its VAT per rate as printed (`vat_by_rate`): the note that uses up the base left at a rate takes exactly the VAT left, so an invoice credited in parts adds up to zero to the cent. A credit note asked for without lines credits what is left. A fully credited unpaid invoice is cancelled.
+- **Checks before numbers**: every legal check (mentions, identifiers, payment term cap) runs before the number is taken, so a refused issue never consumes one.
 - **Document numbers** come from a gapless sequence (`nextSequenceValue`) that the API takes inside the transaction that issues the document. A rollback returns the number, concurrent issuers wait for each other. The database guarantees a number is unique per company.
 - **Dates** that are legal facts (issue date, due date, the day a payment was received) are `date`; system events (issued at, created at) are `timestamptz`.
 
@@ -122,6 +126,7 @@ Security is layered so that one mistake does not expose data.
 
 - Every tenant query path is indexed: lists by company (status, due date, issue date, name), lines by their parent, payments by invoice. _In place._
 - Rule sets change a few times a year: they are cached per country, company type and day. _In place._
+- Invoice and quote lists page by keyset (created at to the microsecond, id), newest first; status filters are validated against the statuses the screens show, so "expired" means a sent quote past its validity date. _In place._
 - Client and product lists page by keyset (name, id), so page 100 costs the same as page 1, and search by any part of a name through trigram indexes. _In place._
 - Dashboard figures computed in SQL and cached briefly per company. _Planned (Sprint 4)._
 - PDFs and emails produced by the worker, so the API answers fast. _Planned (Sprint 4)._
@@ -129,13 +134,13 @@ Security is layered so that one mistake does not expose data.
 
 ## Testing
 
-| Level              | Tool                     | What it proves                                                                                    | Status              |
-| ------------------ | ------------------------ | ------------------------------------------------------------------------------------------------- | ------------------- |
-| Unit               | Vitest                   | Rules resolution, money, numbering, env validation; services with fake repositories later.        | In place.           |
-| Integration        | Vitest + real PostgreSQL | Tenant isolation, cross-tenant references, immutability, numbering under concurrency, migrations. | In place, CI job.   |
-| API end-to-end     | Vitest + Fastify inject  | Health, security headers and 404 today; routes, validation and auth as they arrive.               | In place, growing.  |
-| Browser end-to-end | Playwright               | Sign-up, onboarding, clients, products and the phone menu, on the production builds, in CI.       | In place.           |
-| Load               | k6                       | Response times and error rates under load.                                                        | Planned (Sprint 5). |
+| Level              | Tool                     | What it proves                                                                                  | Status              |
+| ------------------ | ------------------------ | ----------------------------------------------------------------------------------------------- | ------------------- |
+| Unit               | Vitest                   | Rules resolution, money, numbering, env validation; services with fake repositories later.      | In place.           |
+| Integration        | Vitest + real PostgreSQL | Tenant isolation, immutability, gapless numbering, issuing rules, credit note caps, migrations. | In place, CI job.   |
+| API end-to-end     | Vitest + Fastify inject  | Health, security headers and 404 today; routes, validation and auth as they arrive.             | In place, growing.  |
+| Browser end-to-end | Playwright               | Sign-up, onboarding, clients, products and the phone menu, on the production builds, in CI.     | In place.           |
+| Load               | k6                       | Response times and error rates under load.                                                      | Planned (Sprint 5). |
 
 Every pull request runs lint, type checks, the automated tests, a build, a smoke test of the compiled API and a dependency audit in GitHub Actions, and is scanned for secrets by the GitGuardian app.
 

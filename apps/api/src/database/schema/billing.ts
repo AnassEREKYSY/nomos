@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  boolean,
   char,
   check,
   date,
@@ -117,6 +118,16 @@ const snapshots = {
   clientSnapshot: jsonb("client_snapshot").$type<Record<string, unknown>>(),
   /** Legal mentions exactly as printed. */
   mentions: jsonb("mentions").$type<{ key: string; text: string }[]>().notNull().default([]),
+  /** Whether VAT was charged, frozen when the document is issued or sent. Null while it is a draft. */
+  vatCharged: boolean("vat_charged"),
+  /**
+   * VAT per rate exactly as printed. Usually rate × base, but the credit note that uses up what is left at a rate
+   * takes the VAT left, so the credit notes of an invoice add up to its VAT to the cent.
+   */
+  vatByRate: jsonb("vat_by_rate")
+    .$type<{ rateBp: number; baseMinor: number; vatMinor: number }[]>()
+    .notNull()
+    .default([]),
 };
 
 export const quotes = pgTable(
@@ -129,6 +140,8 @@ export const quotes = pgTable(
     status: quoteStatus("status").notNull().default("draft"),
     issueDate: date("issue_date"),
     validUntil: date("valid_until"),
+    /** Chosen on the draft; validUntil is computed from it when the quote is sent. */
+    validityDays: smallint("validity_days"),
     currency: char("currency", { length: 3 }).notNull(),
     ...totals,
     notes: text("notes"),
@@ -152,6 +165,10 @@ export const quotes = pgTable(
     index("quotes_company_status_idx").on(t.companyId, t.status, t.issueDate),
     check("quotes_totals_ck", sql`${t.subtotalMinor} >= 0 AND ${t.vatMinor} >= 0 AND ${t.totalMinor} >= 0`),
     check(
+      "quotes_sent_ck",
+      sql`${t.status} = 'draft' OR (${t.number} IS NOT NULL AND ${t.issueDate} IS NOT NULL AND ${t.sentAt} IS NOT NULL AND ${t.validUntil} IS NOT NULL AND ${t.vatCharged} IS NOT NULL)`,
+    ),
+    check(
       "quotes_validity_ck",
       sql`${t.validUntil} IS NULL OR ${t.issueDate} IS NULL OR ${t.validUntil} >= ${t.issueDate}`,
     ),
@@ -173,6 +190,8 @@ export const invoices = pgTable(
     status: invoiceStatus("status").notNull().default("draft"),
     issueDate: date("issue_date"),
     dueDate: date("due_date"),
+    /** Chosen on the draft; dueDate is computed from it when the invoice is issued. */
+    paymentTermDays: smallint("payment_term_days"),
     currency: char("currency", { length: 3 }).notNull(),
     ...totals,
     amountPaidMinor: money("amount_paid_minor").notNull().default(0),
@@ -194,7 +213,8 @@ export const invoices = pgTable(
       columns: [t.companyId, t.quoteId],
       foreignColumns: [quotes.companyId, quotes.id],
     }),
-    index("invoices_quote_idx")
+    // One invoice per quote.
+    uniqueIndex("invoices_quote_uq")
       .on(t.quoteId)
       .where(sql`${t.quoteId} IS NOT NULL`),
     index("invoices_credited_idx")
@@ -216,6 +236,7 @@ export const invoices = pgTable(
       "invoices_issued_ck",
       sql`${t.status} = 'draft' OR (${t.number} IS NOT NULL AND ${t.issueDate} IS NOT NULL AND ${t.issuedAt} IS NOT NULL)`,
     ),
+    check("invoices_vat_regime_ck", sql`${t.status} = 'draft' OR ${t.vatCharged} IS NOT NULL`),
     check("invoices_credit_note_ck", sql`(${t.kind} = 'credit_note') = (${t.creditedInvoiceId} IS NOT NULL)`),
   ],
 );

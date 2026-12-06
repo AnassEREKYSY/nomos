@@ -32,14 +32,16 @@ const optionalText = (max: number) =>
     .transform((value) => (value === "" ? undefined : value))
     .optional();
 
+export const COMPANY_IDENTIFIERS = ["siren", "rcsCity"] as const;
+
 export const createCompanySchema = z.object({
   countryCode: z.string().regex(/^[A-Z]{2}$/),
   legalFormCode: z.string().min(1).max(40),
   legalName: z.string().trim().min(1, "Enter the legal name").max(200),
   tradeName: optionalText(200),
+  // Only identifiers the rules know how to print. A new country adds its own keys here.
   identifiers: z
-    .record(z.string().regex(/^[a-zA-Z][a-zA-Z0-9]{0,39}$/), z.string().trim().max(100))
-    .refine((value) => Object.keys(value).length <= 10, "Too many identifiers")
+    .partialRecord(z.enum(COMPANY_IDENTIFIERS), z.string().trim().max(100))
     // An empty identifier means "not provided".
     .transform((value) => Object.fromEntries(Object.entries(value).filter(([, v]) => v !== "")))
     .default({}),
@@ -57,6 +59,34 @@ export const createCompanySchema = z.object({
 });
 
 export type CreateCompanyInput = z.infer<typeof createCompanySchema>;
+
+/**
+ * The company's details, replaced whole (PUT): a field left empty is cleared. The country and the company type
+ * can't change here: they decide which rules apply to documents already issued.
+ */
+export const companyProfileSchema = createCompanySchema.omit({ countryCode: true, legalFormCode: true });
+export type CompanyProfileInput = z.infer<typeof companyProfileSchema>;
+
+export interface CompanyProfile {
+  id: string;
+  countryCode: string;
+  legalFormCode: string;
+  legalFormName: string;
+  currency: string;
+  legalName: string;
+  tradeName: string | null;
+  identifiers: Record<string, string>;
+  vatNumber: string | null;
+  shareCapitalMinor: number | null;
+  addressLine1: string | null;
+  addressLine2: string | null;
+  postalCode: string | null;
+  city: string | null;
+  email: string | null;
+  phone: string | null;
+  /** Fields the rules require before a document can be issued. */
+  missingFields: string[];
+}
 
 export interface CompanySummary {
   id: string;

@@ -1,3 +1,4 @@
+import { DatabaseErrorFilter } from "./common/database-error.filter.js";
 import cookie from "@fastify/cookie";
 import helmet from "@fastify/helmet";
 import rateLimit from "@fastify/rate-limit";
@@ -54,6 +55,7 @@ export async function createApp(): Promise<NestFastifyApplication> {
   });
   app.enableCors({ origin: env.WEB_ORIGIN, credentials: true });
   app.getHttpAdapter().getInstance().addHook("onRequest", originCheck(env.WEB_ORIGIN));
+  app.useGlobalFilters(new DatabaseErrorFilter(app.getHttpAdapter()));
   app.setGlobalPrefix("api");
   app.enableVersioning({ type: VersioningType.URI });
   app.enableShutdownHooks();

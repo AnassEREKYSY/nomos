@@ -1,0 +1,299 @@
+import { z } from "zod";
+import { MAX_UNIT_PRICE_MINOR } from "./catalog.js";
+
+/* ------------------------------------------------------------------------------------------------------------
+ * Amounts
+ *
+ * Everything is integer arithmetic. A quantity is kept in thousandths (1.5 → 1500), prices in minor units, rates in
+ * basis points. One line's net amount is price × quantity × (1 − discount), computed with BigInt and rounded once,
+ * half away from zero. VAT is computed per rate on the sum of the lines at that rate, the way French invoices show
+ * it, so the VAT printed for a rate is exactly rate × base.
+ * ---------------------------------------------------------------------------------------------------------- */
+
+/** Divides with rounding half away from zero. Both numbers are non-negative here. */
+function divRound(numerator: bigint, denominator: bigint): bigint {
+  return (numerator * 2n + denominator) / (denominator * 2n);
+}
+
+/** "1,5", "1.5", "2" or 1.5 → 1500 thousandths. Null when not a positive quantity with at most 3 decimals. */
+export function quantityToMilli(value: string | number): number | null {
+  const text = String(value).trim().replace(",", ".");
+  const match = /^(\d{1,7})(?:\.(\d{1,3}))?$/.exec(text);
+  if (!match) return null;
+  const milli = Number(match[1]) * 1000 + Number((match[2] ?? "").padEnd(3, "0"));
+  return milli > 0 ? milli : null;
+}
+
+/** 1500 → "1.5", 2000 → "2": the canonical text stored in the database. */
+export function milliToQuantity(milli: number): string {
+  const whole = Math.trunc(milli / 1000);
+  const fraction = String(milli % 1000)
+    .padStart(3, "0")
+    .replace(/0+$/, "");
+  return fraction ? `${whole}.${fraction}` : String(whole);
+}
+
+export interface LineAmounts {
+  subtotalMinor: number;
+  vatMinor: number;
+  totalMinor: number;
+}
+
+export function lineNetMinor(unitPriceMinor: number, quantityMilli: number, discountBp: number): number {
+  const numerator = BigInt(unitPriceMinor) * BigInt(quantityMilli) * BigInt(10_000 - discountBp);
+  return Number(divRound(numerator, 10_000_000n));
+}
+
+export function vatOf(baseMinor: number, rateBp: number): number {
+  return Number(divRound(BigInt(baseMinor) * BigInt(rateBp), 10_000n));
+}
+
+export interface PricedLine {
+  quantity: string | number;
+  unitPriceMinor: number;
+  discountBp: number;
+  vatRateBp: number;
+}
+
+export interface DocumentTotals {
+  lines: LineAmounts[];
+  /** One entry per VAT rate used, highest rate first. */
+  vatByRate: { rateBp: number; baseMinor: number; vatMinor: number }[];
+  subtotalMinor: number;
+  vatMinor: number;
+  totalMinor: number;
+}
+
+/**
+ * Totals of a document. A line's own VAT is informative; the document's VAT is the sum of the per-rate amounts,
+ * which is what the law asks to print. When VAT isn't charged, every rate counts as 0.
+ */
+export function computeTotals(lines: PricedLine[], vatCharged: boolean): DocumentTotals {
+  const byRate = new Map<number, number>();
+  const amounts = lines.map((line) => {
+    const milli = quantityToMilli(line.quantity);
+    if (milli === null) throw new Error(`Invalid quantity: ${line.quantity}`);
+    const rate = vatCharged ? line.vatRateBp : 0;
+    const subtotalMinor = lineNetMinor(line.unitPriceMinor, milli, line.discountBp);
+    const vatMinor = vatOf(subtotalMinor, rate);
+    byRate.set(rate, (byRate.get(rate) ?? 0) + subtotalMinor);
+    return { subtotalMinor, vatMinor, totalMinor: subtotalMinor + vatMinor };
+  });
+  const vatByRate = [...byRate.entries()]
+    .sort(([a], [b]) => b - a)
+    .map(([rateBp, baseMinor]) => ({ rateBp, baseMinor, vatMinor: vatOf(baseMinor, rateBp) }));
+  const subtotalMinor = amounts.reduce((sum, line) => sum + line.subtotalMinor, 0);
+  const vatMinor = vatByRate.reduce((sum, rate) => sum + rate.vatMinor, 0);
+  return { lines: amounts, vatByRate, subtotalMinor, vatMinor, totalMinor: subtotalMinor + vatMinor };
+}
+
+/* ------------------------------------------------------------------------------------------------------------
+ * Dates
+ *
+ * An issue date is a legal fact in the company's country: an invoice issued at 00:30 in Paris on 1 January is
+ * dated 1 January, even though it is still 31 December in UTC. Dates travel as "YYYY-MM-DD".
+ * ---------------------------------------------------------------------------------------------------------- */
+
+const dayFormats = new Map<string, Intl.DateTimeFormat>();
+
+/** Today's date in an IANA time zone, as "YYYY-MM-DD". */
+export function todayIn(timeZone: string, now: Date = new Date()): string {
+  let format = dayFormats.get(timeZone);
+  if (!format) {
+    format = new Intl.DateTimeFormat("en-CA", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    });
+    dayFormats.set(timeZone, format);
+  }
+  return format.format(now);
+}
+
+/** "2026-12-31" + 1 → "2027-01-01". Pure calendar arithmetic, no time zone involved. */
+export function addDays(day: string, days: number): string {
+  const date = new Date(`${day}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+/* ------------------------------------------------------------------------------------------------------------
+ * Requests and responses
+ * ---------------------------------------------------------------------------------------------------------- */
+
+export const MAX_LINES = 200;
+/** A line can't exceed 10 billion in the main unit: 200 such lines, with VAT, stay far below 2^53 minor units. */
+export const MAX_LINE_MINOR = 1_000_000_000_000;
+
+export const lineInputSchema = z
+  .object({
+    description: z.string().trim().min(1, "Describe the line").max(500),
+    quantity: z
+      .union([z.string(), z.number()])
+      .refine((value) => quantityToMilli(value) !== null, "Enter a quantity above 0, up to 3 decimals")
+      .transform((value) => milliToQuantity(quantityToMilli(value) as number)),
+    unit: z
+      .string()
+      .trim()
+      .max(30)
+      .transform((value) => (value === "" ? null : value))
+      .nullable()
+      .optional(),
+    unitPriceMinor: z.number().int().min(0).max(MAX_UNIT_PRICE_MINOR),
+    discountBp: z.number().int().min(0).max(10_000).default(0),
+    vatRateBp: z.number().int().min(0).max(10_000).default(0),
+  })
+  .refine(
+    (line) =>
+      lineNetMinor(line.unitPriceMinor, quantityToMilli(line.quantity) ?? 0, line.discountBp) <=
+      MAX_LINE_MINOR,
+    { message: "This line's amount is too high", path: ["unitPriceMinor"] },
+  );
+
+export type LineInput = z.infer<typeof lineInputSchema>;
+
+const optionalNotes = z
+  .string()
+  .trim()
+  .max(2000)
+  .transform((value) => (value === "" ? null : value))
+  .nullable()
+  .optional();
+
+/** A draft can be saved half done: lines may be empty until it is issued. */
+export const invoiceDraftSchema = z.object({
+  clientId: z.uuid("Choose a client"),
+  /** Days between the issue date and the due date. Defaults to the rules' payment term. */
+  paymentTermDays: z.number().int().min(0).max(365).nullable().optional(),
+  notes: optionalNotes,
+  lines: z.array(lineInputSchema).max(MAX_LINES, `At most ${MAX_LINES} lines`),
+});
+
+export const quoteDraftSchema = z.object({
+  clientId: z.uuid("Choose a client"),
+  /** Days the quote stays valid after it is sent. */
+  validityDays: z.number().int().min(1).max(365).nullable().optional(),
+  notes: optionalNotes,
+  terms: optionalNotes,
+  lines: z.array(lineInputSchema).max(MAX_LINES, `At most ${MAX_LINES} lines`),
+});
+
+/** A credit note copies the whole invoice unless lines are given. */
+export const creditNoteSchema = z.object({
+  lines: z.array(lineInputSchema).min(1).max(MAX_LINES).optional(),
+  notes: optionalNotes,
+});
+
+export const quoteDecisionSchema = z.object({ decision: z.enum(["accepted", "refused"]) });
+
+export type InvoiceDraftInput = z.infer<typeof invoiceDraftSchema>;
+export type QuoteDraftInput = z.infer<typeof quoteDraftSchema>;
+export type CreditNoteInput = z.infer<typeof creditNoteSchema>;
+export type QuoteDecision = z.infer<typeof quoteDecisionSchema>;
+
+export const invoiceStatuses = ["draft", "issued", "partially_paid", "paid", "cancelled"] as const;
+export type InvoiceStatus = (typeof invoiceStatuses)[number];
+export const quoteStatuses = ["draft", "sent", "accepted", "refused", "expired"] as const;
+export type QuoteStatus = (typeof quoteStatuses)[number];
+
+/** List query: comma-separated statuses, each one checked, so an unknown value is a 400 and never reaches SQL. */
+function listQuery<S extends string>(statuses: readonly S[]) {
+  return z.object({
+    status: z
+      .string()
+      .max(100)
+      .optional()
+      .transform((value) => (value ? value.split(",").filter(Boolean) : []))
+      .pipe(z.array(z.enum(statuses as unknown as [S, ...S[]]))),
+    q: z.string().trim().max(100).optional(),
+    limit: z.coerce.number().int().min(1).max(100).default(50),
+    cursor: z.string().max(400).optional(),
+  });
+}
+
+export const invoiceListQuerySchema = listQuery(invoiceStatuses);
+export const quoteListQuerySchema = listQuery(quoteStatuses);
+export type InvoiceListQuery = z.infer<typeof invoiceListQuerySchema>;
+export type QuoteListQuery = z.infer<typeof quoteListQuerySchema>;
+
+export interface DocumentLine extends LineAmounts {
+  id: string;
+  position: number;
+  description: string;
+  quantity: string;
+  unit: string | null;
+  unitPriceMinor: number;
+  discountBp: number;
+  vatRateBp: number;
+}
+
+/** A party as printed on a document: frozen at issue, live while it is a draft. */
+export interface DocumentParty {
+  name: string;
+  addressLines: string[];
+  vatNumber: string | null;
+  identifiers: Record<string, string>;
+  extra: string[];
+}
+
+interface DocumentBase {
+  id: string;
+  number: string | null;
+  clientId: string;
+  client: DocumentParty | null;
+  company: DocumentParty | null;
+  issueDate: string | null;
+  currency: string;
+  subtotalMinor: number;
+  vatMinor: number;
+  totalMinor: number;
+  vatByRate: DocumentTotals["vatByRate"];
+  vatCharged: boolean;
+  notes: string | null;
+  mentions: { key: string; text: string }[];
+  lines: DocumentLine[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Invoice extends DocumentBase {
+  kind: "standard" | "deposit" | "credit_note";
+  status: InvoiceStatus;
+  /** Derived, never stored: issued or partly paid, and past its due date. */
+  overdue: boolean;
+  dueDate: string | null;
+  paymentTermDays: number | null;
+  amountPaidMinor: number;
+  creditedInvoiceId: string | null;
+  creditedInvoiceNumber: string | null;
+  /** Total of the issued credit notes against this invoice. */
+  creditedMinor: number;
+  quoteId: string | null;
+  issuedAt: string | null;
+}
+
+export interface Quote extends DocumentBase {
+  status: QuoteStatus;
+  validUntil: string | null;
+  validityDays: number | null;
+  terms: string | null;
+  sentAt: string | null;
+  /** The invoice made from this quote, if any. */
+  invoiceId: string | null;
+}
+
+/** One row of a list: enough for the table, without lines. */
+export interface DocumentSummary {
+  id: string;
+  kind: "quote" | "standard" | "deposit" | "credit_note";
+  number: string | null;
+  status: string;
+  overdue: boolean;
+  clientName: string;
+  issueDate: string | null;
+  dueDate: string | null;
+  totalMinor: number;
+  currency: string;
+  createdAt: string;
+}

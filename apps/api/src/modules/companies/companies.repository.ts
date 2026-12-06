@@ -1,5 +1,5 @@
 import { Inject, Injectable } from "@nestjs/common";
-import { type CompanySummary, type CreateCompanyInput } from "@nomos/shared";
+import { type CompanyProfileInput, type CompanySummary, type CreateCompanyInput } from "@nomos/shared";
 import { and, asc, eq } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { type DatabaseHandle, withTenant } from "../../database/client.js";
@@ -102,5 +102,39 @@ export class CompaniesRepository {
         .where(eq(companies.id, companyId)),
     );
     return rows[0] ?? null;
+  }
+
+  /** The full row, with its legal form, for the profile screen. */
+  async profile(userId: string, companyId: string) {
+    const [row] = await withTenant(this.database.db, { companyId, userId }, (tx) =>
+      tx
+        .select({ company: companies, legalFormCode: legalForms.code, legalFormName: legalForms.shortName })
+        .from(companies)
+        .innerJoin(legalForms, eq(legalForms.id, companies.legalFormId))
+        .where(eq(companies.id, companyId)),
+    );
+    return row ?? null;
+  }
+
+  /** Replaces the editable details. Empty fields become null. */
+  async updateProfile(userId: string, companyId: string, input: CompanyProfileInput): Promise<void> {
+    await withTenant(this.database.db, { companyId, userId }, (tx) =>
+      tx
+        .update(companies)
+        .set({
+          legalName: input.legalName,
+          tradeName: input.tradeName ?? null,
+          identifiers: input.identifiers,
+          vatNumber: input.vatNumber ?? null,
+          shareCapitalMinor: input.shareCapitalMinor ?? null,
+          addressLine1: input.addressLine1 ?? null,
+          addressLine2: input.addressLine2 ?? null,
+          postalCode: input.postalCode ?? null,
+          city: input.city ?? null,
+          email: input.email ?? null,
+          phone: input.phone ?? null,
+        })
+        .where(eq(companies.id, companyId)),
+    );
   }
 }

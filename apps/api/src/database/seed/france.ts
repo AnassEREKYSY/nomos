@@ -185,7 +185,28 @@ export const FRANCE_SOURCES = [
 
 /** Countries listed in the UI but not built yet ("coming soon"). */
 export const comingSoonCountries = [
-  { code: "BE", name: "Belgique", defaultCurrency: "EUR", defaultLocale: "fr-BE", hasRegions: false },
-  { code: "MA", name: "Maroc", defaultCurrency: "MAD", defaultLocale: "fr-MA", hasRegions: false },
-  { code: "US", name: "United States", defaultCurrency: "USD", defaultLocale: "en-US", hasRegions: true },
+  {
+    code: "BE",
+    name: "Belgique",
+    defaultCurrency: "EUR",
+    defaultLocale: "fr-BE",
+    timeZone: "Europe/Brussels",
+    hasRegions: false,
+  },
+  {
+    code: "MA",
+    name: "Maroc",
+    defaultCurrency: "MAD",
+    defaultLocale: "fr-MA",
+    timeZone: "Africa/Casablanca",
+    hasRegions: false,
+  },
+  {
+    code: "US",
+    name: "United States",
+    defaultCurrency: "USD",
+    defaultLocale: "en-US",
+    timeZone: "America/New_York",
+    hasRegions: true,
+  },
 ];

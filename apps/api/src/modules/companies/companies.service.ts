@@ -1,5 +1,12 @@
 import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
-import { type CompanySummary, type CreateCompanyInput, type ResolvedRules, sirenSchema } from "@nomos/shared";
+import {
+  type CompanyProfile,
+  type CompanyProfileInput,
+  type CompanySummary,
+  type CreateCompanyInput,
+  type ResolvedRules,
+  sirenSchema,
+} from "@nomos/shared";
 import { ReferenceRepository } from "../reference/reference.repository.js";
 import { RulesService } from "../rules/rules.service.js";
 import { CompaniesRepository } from "./companies.repository.js";
@@ -37,6 +44,61 @@ export class CompaniesService {
 
   list(userId: string): Promise<CompanySummary[]> {
     return this.companies.listForUser(userId);
+  }
+
+  async profile(userId: string, companyId: string): Promise<CompanyProfile> {
+    const row = await this.companies.profile(userId, companyId);
+    if (!row) throw new NotFoundException("Company not found");
+    const { company } = row;
+    const { rules } = await this.rules.inForce(company.countryCode, company.legalFormId);
+    return {
+      id: company.id,
+      countryCode: company.countryCode,
+      legalFormCode: row.legalFormCode,
+      legalFormName: row.legalFormName,
+      currency: company.currency,
+      legalName: company.legalName,
+      tradeName: company.tradeName,
+      identifiers: company.identifiers,
+      vatNumber: company.vatNumber,
+      shareCapitalMinor: company.shareCapitalMinor,
+      addressLine1: company.addressLine1,
+      addressLine2: company.addressLine2,
+      postalCode: company.postalCode,
+      city: company.city,
+      email: company.email,
+      phone: company.phone,
+      missingFields: missingFields(rules, {
+        ...company,
+        countryCode: company.countryCode,
+        legalFormCode: row.legalFormCode,
+        tradeName: company.tradeName ?? undefined,
+        vatNumber: company.vatNumber ?? undefined,
+        shareCapitalMinor: company.shareCapitalMinor ?? undefined,
+        addressLine1: company.addressLine1 ?? undefined,
+        addressLine2: company.addressLine2 ?? undefined,
+        postalCode: company.postalCode ?? undefined,
+        city: company.city ?? undefined,
+        email: company.email ?? undefined,
+        phone: company.phone ?? undefined,
+      }),
+    };
+  }
+
+  async updateProfile(
+    userId: string,
+    companyId: string,
+    input: CompanyProfileInput,
+  ): Promise<CompanyProfile> {
+    const current = await this.companies.profile(userId, companyId);
+    if (!current) throw new NotFoundException("Company not found");
+    if (current.company.countryCode === "FR" && input.identifiers.siren !== undefined) {
+      const siren = sirenSchema.safeParse(input.identifiers.siren);
+      if (!siren.success) throw new BadRequestException("This SIREN number is not valid");
+      input.identifiers.siren = siren.data;
+    }
+    await this.companies.updateProfile(userId, companyId, input);
+    return this.profile(userId, companyId);
   }
 
   async rulesFor(userId: string, companyId: string): Promise<ResolvedRules> {
