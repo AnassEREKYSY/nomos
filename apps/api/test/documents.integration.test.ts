@@ -637,7 +637,7 @@ describe.skipIf(!ownerUrl)("quotes, invoices and credit notes (integration)", ()
       expect((await pay(a, invoice.id, { amountMinor: 1 })).statusCode).toBe(409);
     });
 
-    it("never takes more than what is left, a date in the future, or a date before the invoice", async () => {
+    it("never takes more than what is left, a date in the future, or one more than a year before the invoice", async () => {
       const a = await account();
       const invoice = await issued(a);
       const over = await pay(a, invoice.id, { amountMinor: 259_201 });
@@ -651,6 +651,13 @@ describe.skipIf(!ownerUrl)("quotes, invoices and credit notes (integration)", ()
           .statusCode,
       ).toBe(422);
       expect((await pay(a, invoice.id, { amountMinor: 100, paidOn: "2020-01-01" })).statusCode).toBe(422);
+      // Paid at order, the day before the invoice: a true date, accepted.
+      const yesterday = new Date(`${today()}T12:00:00Z`);
+      yesterday.setUTCDate(yesterday.getUTCDate() - 1);
+      expect(
+        (await pay(a, invoice.id, { amountMinor: 100, paidOn: yesterday.toISOString().slice(0, 10) }))
+          .statusCode,
+      ).toBe(201);
       expect((await pay(a, invoice.id, { amountMinor: 10.5 })).statusCode).toBe(400);
       expect((await pay(a, invoice.id, { amountMinor: 100, method: "bitcoin" })).statusCode).toBe(400);
     });
@@ -680,32 +687,80 @@ describe.skipIf(!ownerUrl)("quotes, invoices and credit notes (integration)", ()
       expect(after).toMatchObject({ amountPaidMinor: 200_000, status: "partially_paid" });
     });
 
-    it("undoes a payment recorded by mistake, and the invoice is owed again", async () => {
+    it("reverses a payment recorded by mistake: it stays in the history, and the invoice is owed again", async () => {
+      const a = await account();
+      const invoice = await issued(a);
+      const paid = (
+        await pay(a, invoice.id, { amountMinor: 259_200, method: "cheque", reference: "CHQ 88" })
+      ).json();
+      expect(paid.status).toBe("paid");
+      const reverse = (paymentId: string, body: unknown) =>
+        call(
+          "POST",
+          `/companies/${a.companyId}/invoices/${invoice.id}/payments/${paymentId}/reversal`,
+          a,
+          body,
+        );
+      expect((await reverse(paid.payments[0].id, {})).statusCode).toBe(400);
+      const undone = await reverse(paid.payments[0].id, { reason: "Cheque bounced" });
+      expect(undone.statusCode, undone.body).toBe(201);
+      expect(undone.json()).toMatchObject({ status: "issued", amountPaidMinor: 0, amountDueMinor: 259_200 });
+      expect(undone.json().payments).toEqual([
+        expect.objectContaining({
+          amountMinor: 259_200,
+          reference: "CHQ 88",
+          reversal: expect.objectContaining({ reason: "Cheque bounced" }),
+        }),
+      ]);
+      expect((await reverse(paid.payments[0].id, { reason: "Again" })).statusCode).toBe(409);
+    });
+
+    it("never deletes or edits a payment, even for the database owner", async () => {
+      const a = await account();
+      const invoice = await issued(a);
+      const paid = (await pay(a, invoice.id, { amountMinor: 1_000 })).json();
+      const owner = new Client({ connectionString: ownerUrl });
+      await owner.connect();
+      try {
+        await owner.query("SELECT set_config('app.company_id', $1, false)", [a.companyId]);
+        await expect(
+          owner.query("DELETE FROM payments WHERE id = $1", [paid.payments[0].id]),
+        ).rejects.toThrow(/never deleted/);
+        await expect(
+          owner.query("UPDATE payments SET amount_minor = 1 WHERE id = $1", [paid.payments[0].id]),
+        ).rejects.toThrow(/never edited/);
+        // A reversal must cancel one payment of the same invoice, for its exact amount.
+        await expect(
+          owner.query(
+            `INSERT INTO payments (company_id, invoice_id, amount_minor, paid_on, method, reverses_payment_id, reason)
+             VALUES ($1, $2, -1, current_date, 'cash', $3, 'half')`,
+            [a.companyId, invoice.id, paid.payments[0].id],
+          ),
+        ).rejects.toThrow(/exact amount/);
+      } finally {
+        await owner.end();
+      }
+    });
+
+    it("cancels a paid invoice that was fully credited once its payment is reversed", async () => {
       const a = await account();
       const invoice = await issued(a);
       const paid = (await pay(a, invoice.id, { amountMinor: 259_200 })).json();
-      expect(paid.status).toBe("paid");
-      const undone = await call(
-        "DELETE",
-        `/companies/${a.companyId}/invoices/${invoice.id}/payments/${paid.payments[0].id}`,
+      const note = (
+        await call("POST", `/companies/${a.companyId}/invoices/${invoice.id}/credit-notes`, a, {})
+      ).json();
+      await call("POST", `/companies/${a.companyId}/invoices/${note.id}/issue`, a);
+      const credited = (await call("GET", `/companies/${a.companyId}/invoices/${invoice.id}`, a)).json();
+      // Paid, then credited in full: still paid, and the money is owed back.
+      expect(credited).toMatchObject({ status: "paid", amountDueMinor: 0, refundDueMinor: 259_200 });
+      const refunded = await call(
+        "POST",
+        `/companies/${a.companyId}/invoices/${invoice.id}/payments/${paid.payments[0].id}/reversal`,
         a,
+        { reason: "Refunded to the client" },
       );
-      expect(undone.statusCode, undone.body).toBe(200);
-      expect(undone.json()).toMatchObject({
-        status: "issued",
-        amountPaidMinor: 0,
-        amountDueMinor: 259_200,
-        payments: [],
-      });
-      expect(
-        (
-          await call(
-            "DELETE",
-            `/companies/${a.companyId}/invoices/${invoice.id}/payments/${paid.payments[0].id}`,
-            a,
-          )
-        ).statusCode,
-      ).toBe(404);
+      expect(refunded.statusCode, refunded.body).toBe(201);
+      expect(refunded.json()).toMatchObject({ status: "cancelled", refundDueMinor: 0, amountDueMinor: 0 });
     });
 
     it("counts credit notes: a partly paid invoice credited for the rest is paid", async () => {
@@ -758,14 +813,16 @@ describe.skipIf(!ownerUrl)("quotes, invoices and credit notes (integration)", ()
           headers: { origin: ORIGIN, cookie: a.cookie, "if-match": ifMatch },
           payload: { clientId: a.clientId, lines: [{ ...LINES[0], description }] },
         });
-      const first = await put(d.updatedAt, "Tab one");
+      expect(d.version).toBe(1);
+      const first = await put(`"${d.version}"`, "Tab one");
       expect(first.statusCode, first.body).toBe(200);
+      expect(first.json().version).toBe(2);
       // The second tab still has the version it opened: refused, and tab one's work is kept.
-      const second = await put(d.updatedAt, "Tab two");
+      const second = await put(`"${d.version}"`, "Tab two");
       expect(second.statusCode).toBe(409);
       const now = (await call("GET", `/companies/${a.companyId}/invoices/${d.id}`, a)).json();
       expect(now.lines[0].description).toBe("Tab one");
-      expect((await put(first.json().updatedAt, "Tab one, again")).statusCode).toBe(200);
+      expect((await put(`"${first.json().version}"`, "Tab one, again")).statusCode).toBe(200);
     });
 
     it("keeps the service date on the draft and freezes it at issue", async () => {

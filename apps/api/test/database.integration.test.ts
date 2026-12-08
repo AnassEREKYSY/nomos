@@ -342,12 +342,12 @@ describe.skipIf(!ownerUrl)("database (integration)", () => {
       expect(row?.status).toBe("paid");
     });
 
-    it("refuses to cancel a paid invoice directly", async () => {
+    it("refuses to bring an issued invoice back to draft", async () => {
       await expectDbError(
         withTenant(app.db, ctx(), (tx) =>
-          tx.update(invoices).set({ status: "cancelled" }).where(eq(invoices.id, invoiceId)),
+          tx.update(invoices).set({ status: "draft" }).where(eq(invoices.id, invoiceId)),
         ),
-        /cannot go from paid to cancelled/,
+        /cannot go from paid to draft/,
       );
     });
 
