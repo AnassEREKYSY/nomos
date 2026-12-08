@@ -510,7 +510,7 @@ export function DocumentEditor({
           {isQuote || isCredit ? null : (
             <section className={styles.row2}>
               <label className={styles.label}>
-                Delivery or service date
+                {invoice?.kind === "deposit" ? "Date the deposit was paid" : "Delivery or service date"}
                 <input
                   type="date"
                   className={styles.select}
@@ -599,137 +599,149 @@ export function DocumentEditor({
             </section>
           )}
 
-          <section className={styles.section} aria-labelledby="lines-title">
-            <h2 id="lines-title" className={styles.sectionTitle}>
-              Lines
-            </h2>
-            {!doc.vatCharged ? (
-              <p className={styles.note}>
-                VAT isn't charged under your regime: these lines are issued without VAT, and the exemption
-                mention is printed.
-              </p>
-            ) : null}
-            <div className={styles.lines}>
-              {rows.length > 0 ? (
-                <div className={styles.lineHead} data-no-vat={!doc.vatCharged} aria-hidden="true">
-                  <span>Description</span>
-                  <span>Qty</span>
-                  <span>Price{doc.vatCharged ? " excl. VAT" : ""}</span>
-                  {doc.vatCharged ? <span>VAT</span> : null}
-                  <span className={styles.amount}>Amount</span>
-                  <span />
-                </div>
+          {invoice?.kind === "deposit" ? (
+            <p className={styles.note}>
+              A deposit’s amount comes from its quote. To change it, delete this draft and ask for another
+              deposit from the quote.
+            </p>
+          ) : null}
+          <fieldset className={styles.plainFieldset} disabled={invoice?.kind === "deposit"}>
+            <section className={styles.section} aria-labelledby="lines-title">
+              <h2 id="lines-title" className={styles.sectionTitle}>
+                Lines
+              </h2>
+              {!doc.vatCharged ? (
+                <p className={styles.note}>
+                  VAT isn't charged under your regime: these lines are issued without VAT, and the exemption
+                  mention is printed.
+                </p>
               ) : null}
-              <datalist id="catalog-products">
-                {products.map((p) => (
-                  <option key={p.id} value={p.name} />
-                ))}
-              </datalist>
-              {rows.map((row, index) => {
-                const state = read[index];
-                const amount = state?.line
-                  ? local.lines[lines.indexOf(state.line)]?.subtotalMinor
-                  : undefined;
-                const n = index + 1;
-                // Client checks once the row was left (or after an attempt to issue); the API's checks always.
-                const visible = shown.has(row.key);
-                const errors = {
-                  description:
-                    (visible ? state?.descriptionError : undefined) ?? serverIssues[`${index}.description`],
-                  quantity: (visible ? state?.quantityError : undefined) ?? serverIssues[`${index}.quantity`],
-                  price: (visible ? state?.priceError : undefined) ?? serverIssues[`${index}.unitPriceMinor`],
-                };
-                const messages = [errors.description, errors.quantity, errors.price].filter(Boolean);
-                const errorId = `${row.key}-error`;
-                const fieldProps = (error: string | undefined) => ({
-                  "aria-invalid": error ? true : undefined,
-                  "aria-describedby": error ? errorId : undefined,
-                  onBlur: () => reveal(row.key),
-                });
-                return (
-                  <div key={row.key} className={styles.line} data-no-vat={!doc.vatCharged}>
-                    <div className={styles.cell}>
-                      <input
-                        aria-label={`Line ${n} description`}
-                        list="catalog-products"
-                        value={row.description}
-                        maxLength={500}
-                        placeholder="What did you sell?"
-                        {...fieldProps(errors.description)}
-                        onChange={(event) => describe(row.key, event.target.value)}
-                      />
-                    </div>
-                    <div className={styles.cell}>
-                      <input
-                        aria-label={`Line ${n} quantity`}
-                        inputMode="decimal"
-                        value={row.quantity}
-                        {...fieldProps(errors.quantity)}
-                        onChange={(event) => updateRow(row.key, { quantity: event.target.value })}
-                      />
-                    </div>
-                    <div className={styles.cell}>
-                      <input
-                        aria-label={`Line ${n} unit price`}
-                        inputMode="decimal"
-                        value={row.price}
-                        placeholder="0,00"
-                        {...fieldProps(errors.price)}
-                        onChange={(event) => updateRow(row.key, { price: event.target.value })}
-                      />
-                    </div>
-                    {doc.vatCharged ? (
-                      <div className={styles.cell}>
-                        <select
-                          aria-label={`Line ${n} VAT rate`}
-                          value={row.vatRateBp}
-                          onChange={(event) => updateRow(row.key, { vatRateBp: Number(event.target.value) })}
-                        >
-                          {rates.some((r) => r.rateBp === row.vatRateBp) ? null : (
-                            <option value={row.vatRateBp}>{formatRate(row.vatRateBp)}</option>
-                          )}
-                          {rates.map((rate) => (
-                            <option key={rate.code} value={rate.rateBp}>
-                              {formatRate(rate.rateBp)}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    ) : null}
-                    <span className={styles.amount}>
-                      {amount === undefined ? "—" : formatMoney(amount, doc.currency)}
-                    </span>
-                    <button
-                      type="button"
-                      className={styles.remove}
-                      aria-label={`Remove line ${n}`}
-                      onClick={() => {
-                        setRows((current) => current.filter((r) => r.key !== row.key));
-                        edit();
-                      }}
-                    >
-                      <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
-                        <path
-                          d="M3 3l8 8m0-8l-8 8"
-                          stroke="currentColor"
-                          strokeWidth="1.6"
-                          strokeLinecap="round"
-                        />
-                      </svg>
-                    </button>
-                    {messages.length > 0 ? (
-                      <p id={errorId} className={styles.lineError}>
-                        {messages.join(" · ")}
-                      </p>
-                    ) : null}
+              <div className={styles.lines}>
+                {rows.length > 0 ? (
+                  <div className={styles.lineHead} data-no-vat={!doc.vatCharged} aria-hidden="true">
+                    <span>Description</span>
+                    <span>Qty</span>
+                    <span>Price{doc.vatCharged ? " excl. VAT" : ""}</span>
+                    {doc.vatCharged ? <span>VAT</span> : null}
+                    <span className={styles.amount}>Amount</span>
+                    <span />
                   </div>
-                );
-              })}
-              <button type="button" className={styles.addLine} onClick={addRow}>
-                + Add a line
-              </button>
-            </div>
-          </section>
+                ) : null}
+                <datalist id="catalog-products">
+                  {products.map((p) => (
+                    <option key={p.id} value={p.name} />
+                  ))}
+                </datalist>
+                {rows.map((row, index) => {
+                  const state = read[index];
+                  const amount = state?.line
+                    ? local.lines[lines.indexOf(state.line)]?.subtotalMinor
+                    : undefined;
+                  const n = index + 1;
+                  // Client checks once the row was left (or after an attempt to issue); the API's checks always.
+                  const visible = shown.has(row.key);
+                  const errors = {
+                    description:
+                      (visible ? state?.descriptionError : undefined) ?? serverIssues[`${index}.description`],
+                    quantity:
+                      (visible ? state?.quantityError : undefined) ?? serverIssues[`${index}.quantity`],
+                    price:
+                      (visible ? state?.priceError : undefined) ?? serverIssues[`${index}.unitPriceMinor`],
+                  };
+                  const messages = [errors.description, errors.quantity, errors.price].filter(Boolean);
+                  const errorId = `${row.key}-error`;
+                  const fieldProps = (error: string | undefined) => ({
+                    "aria-invalid": error ? true : undefined,
+                    "aria-describedby": error ? errorId : undefined,
+                    onBlur: () => reveal(row.key),
+                  });
+                  return (
+                    <div key={row.key} className={styles.line} data-no-vat={!doc.vatCharged}>
+                      <div className={styles.cell}>
+                        <input
+                          aria-label={`Line ${n} description`}
+                          list="catalog-products"
+                          value={row.description}
+                          maxLength={500}
+                          placeholder="What did you sell?"
+                          {...fieldProps(errors.description)}
+                          onChange={(event) => describe(row.key, event.target.value)}
+                        />
+                      </div>
+                      <div className={styles.cell}>
+                        <input
+                          aria-label={`Line ${n} quantity`}
+                          inputMode="decimal"
+                          value={row.quantity}
+                          {...fieldProps(errors.quantity)}
+                          onChange={(event) => updateRow(row.key, { quantity: event.target.value })}
+                        />
+                      </div>
+                      <div className={styles.cell}>
+                        <input
+                          aria-label={`Line ${n} unit price`}
+                          inputMode="decimal"
+                          value={row.price}
+                          placeholder="0,00"
+                          {...fieldProps(errors.price)}
+                          onChange={(event) => updateRow(row.key, { price: event.target.value })}
+                        />
+                      </div>
+                      {doc.vatCharged ? (
+                        <div className={styles.cell}>
+                          <select
+                            aria-label={`Line ${n} VAT rate`}
+                            value={row.vatRateBp}
+                            onChange={(event) =>
+                              updateRow(row.key, { vatRateBp: Number(event.target.value) })
+                            }
+                          >
+                            {rates.some((r) => r.rateBp === row.vatRateBp) ? null : (
+                              <option value={row.vatRateBp}>{formatRate(row.vatRateBp)}</option>
+                            )}
+                            {rates.map((rate) => (
+                              <option key={rate.code} value={rate.rateBp}>
+                                {formatRate(rate.rateBp)}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      ) : null}
+                      <span className={styles.amount}>
+                        {amount === undefined ? "—" : formatMoney(amount, doc.currency)}
+                      </span>
+                      <button
+                        type="button"
+                        className={styles.remove}
+                        aria-label={`Remove line ${n}`}
+                        onClick={() => {
+                          setRows((current) => current.filter((r) => r.key !== row.key));
+                          edit();
+                        }}
+                      >
+                        <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+                          <path
+                            d="M3 3l8 8m0-8l-8 8"
+                            stroke="currentColor"
+                            strokeWidth="1.6"
+                            strokeLinecap="round"
+                          />
+                        </svg>
+                      </button>
+                      {messages.length > 0 ? (
+                        <p id={errorId} className={styles.lineError}>
+                          {messages.join(" · ")}
+                        </p>
+                      ) : null}
+                    </div>
+                  );
+                })}
+                <button type="button" className={styles.addLine} onClick={addRow}>
+                  + Add a line
+                </button>
+              </div>
+            </section>
+          </fieldset>
 
           <section className={styles.section}>
             <label className={styles.label}>

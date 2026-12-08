@@ -8,7 +8,9 @@ import {
   type QuoteListQuery,
   addDays,
   computeTotals,
+  depositAsked,
   depositLines,
+  depositTolerance,
   formatDocumentNumber,
   sequencePeriodKey,
   todayIn,
@@ -228,9 +230,25 @@ export class QuotesService {
       }
       await this.context.client(tx, scope.companyId, quote.clientId);
       const { company, rules } = await this.context.forIssue(tx, scope.companyId);
+      // What the earlier deposits took (drafts included, refunded ones not): this one rounds on top of them.
+      const earlier = (await this.invoices.depositsOf(tx, scope.companyId, id)).filter(
+        (d) => d.status !== "cancelled",
+      );
+      const baseByRate = new Map<number, number>();
+      for (const d of earlier)
+        for (const rate of d.vatByRate)
+          baseByRate.set(rate.rateBp, (baseByRate.get(rate.rateBp) ?? 0) + rate.baseMinor);
+      const takenTotal = earlier.reduce((sum, d) => sum + d.totalMinor, 0);
+      if (
+        depositAsked(quote.totalMinor, input) >
+        quote.totalMinor - takenTotal + depositTolerance(quote.vatByRate.length)
+      ) {
+        throw new ConflictException("The deposits would add up to more than the quote");
+      }
       const lines = depositLines(
         { number: quote.number as string, totalMinor: quote.totalMinor, vatByRate: quote.vatByRate },
         input,
+        { totalMinor: takenTotal, baseByRate },
       );
       if (lines.length === 0) {
         throw new UnprocessableEntityException({
@@ -239,10 +257,7 @@ export class QuotesService {
         });
       }
       const { rows, totals } = priceLines(lines, rules.vat.charged, { keepRates: true });
-      const already = (await this.invoices.depositsOf(tx, scope.companyId, id))
-        .filter((d) => d.status !== "cancelled")
-        .reduce((sum, d) => sum + d.totalMinor, 0);
-      if (already + totals.totalMinor > quote.totalMinor) {
+      if (takenTotal + totals.totalMinor > quote.totalMinor + depositTolerance(quote.vatByRate.length)) {
         throw new ConflictException("The deposits would add up to more than the quote");
       }
       const invoice = await this.invoices.insert(tx, {

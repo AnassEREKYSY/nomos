@@ -68,7 +68,10 @@ export function DocumentPaper(props: PaperProps) {
         <div className={styles.paperDates}>
           <div>Date d'émission : {props.issueDate ? formatDayFr(props.issueDate) : "à l'émission"}</div>
           {props.serviceDate && props.serviceDate !== props.issueDate ? (
-            <div>Date de la prestation : {formatDayFr(props.serviceDate)}</div>
+            <div>
+              {props.kind === "deposit" ? "Date de versement de l'acompte" : "Date de la prestation"} :{" "}
+              {formatDayFr(props.serviceDate)}
+            </div>
           ) : null}
           {props.kind === "credit_note" ? null : (
             <div>

@@ -27,6 +27,7 @@ const LABELS = {
     issued: "Date d'émission",
     due: "Échéance",
     service: "Date de la prestation",
+    depositPaid: "Date de versement de l'acompte",
     validUntil: "Valable jusqu'au",
     credits: "Avoir sur la facture",
     billTo: "Facturé à",
@@ -197,7 +198,7 @@ export function renderDocumentPdf(doc: Doc, options: { compress?: boolean } = {}
     });
   const meta: [string, string][] = [[L.issued, day(doc.issueDate)]];
   if (doc.type === "invoice" && doc.serviceDate && doc.serviceDate !== doc.issueDate) {
-    meta.push([L.service, day(doc.serviceDate)]);
+    meta.push([doc.kind === "deposit" ? L.depositPaid : L.service, day(doc.serviceDate)]);
   }
   if (doc.type === "invoice" && doc.kind !== "credit_note") meta.push([L.due, day(doc.dueDate)]);
   if (doc.type === "invoice" && doc.creditedInvoiceNumber)

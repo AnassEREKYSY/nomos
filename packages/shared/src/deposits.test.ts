@@ -34,6 +34,29 @@ describe("deposits", () => {
     expect(totals.totalMinor).toBe(39_300);
   });
 
+  it("rounds cumulatively: 30 % then 70 % take the quote's bases exactly", () => {
+    const odd = {
+      number: "D",
+      totalMinor: 12_017,
+      vatByRate: [
+        { rateBp: 2000, baseMinor: 10_005, vatMinor: 2_001 },
+        { rateBp: 550, baseMinor: 10, vatMinor: 1 },
+      ],
+    };
+    const first = depositLines(odd, { percentBp: 3000 });
+    const firstTotals = computeTotals(first, true);
+    const taken = {
+      totalMinor: firstTotals.totalMinor,
+      baseByRate: new Map(firstTotals.vatByRate.map((r) => [r.rateBp, r.baseMinor])),
+    };
+    const rest = depositLines(odd, { percentBp: 7000 }, taken);
+    const bases = new Map(firstTotals.vatByRate.map((r) => [r.rateBp, r.baseMinor]));
+    for (const line of rest)
+      bases.set(line.vatRateBp, (bases.get(line.vatRateBp) ?? 0) + line.unitPriceMinor);
+    expect(bases.get(2000)).toBe(10_005);
+    expect(bases.get(550)).toBe(10);
+  });
+
   it("deducts deposits rate by rate, and refuses more than the invoice", () => {
     const invoice = computeTotals(
       [

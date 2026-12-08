@@ -864,3 +864,10 @@ button.pdfLink {
   align-items: flex-end;
   gap: 10px;
 }
+
+.plainFieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}

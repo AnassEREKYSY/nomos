@@ -841,6 +841,63 @@ describe.skipIf(!ownerUrl)("quotes, invoices and credit notes (integration)", ()
       );
     });
 
+    it("a deposit keeps its quote's client and amounts", async () => {
+      const a = await account();
+      const quote = await sentQuote(a);
+      const id = (await deposit(a, quote.id, { percentBp: 1000 })).json().invoiceId;
+      const current = (await call("GET", `/companies/${a.companyId}/invoices/${id}`, a)).json();
+      const other = (
+        await call("POST", `/companies/${a.companyId}/clients`, a, {
+          kind: "individual",
+          name: "Someone else",
+        })
+      ).json().id;
+      const lines = current.lines.map((l: Record<string, unknown>) => ({
+        description: l.description,
+        quantity: l.quantity,
+        unitPriceMinor: l.unitPriceMinor,
+        vatRateBp: l.vatRateBp,
+      }));
+      const put = (body: object) =>
+        app.inject({
+          method: "PUT",
+          url: `/api/v1/companies/${a.companyId}/invoices/${id}`,
+          remoteAddress: `192.168.7.${testNumber}`,
+          headers: { origin: ORIGIN, cookie: a.cookie, "if-match": `"${current.version}"` },
+          payload: body,
+        });
+      expect((await put({ clientId: other, lines })).statusCode).toBe(422);
+      const raised = [{ ...lines[0], unitPriceMinor: 5_000_000 }, ...lines.slice(1)];
+      expect((await put({ clientId: a.clientId, lines: raised })).statusCode).toBe(422);
+      // Its details can change.
+      expect((await put({ clientId: a.clientId, lines, notes: "Merci" })).statusCode).toBe(200);
+    });
+
+    it("rounds deposits so 30 % then 70 % leave the final invoice at exactly zero", async () => {
+      const a = await account();
+      const q = (
+        await call("POST", `/companies/${a.companyId}/quotes`, a, {
+          clientId: a.clientId,
+          lines: [
+            { description: "A", quantity: "1", unitPriceMinor: 10_005, vatRateBp: 2000 },
+            { description: "B", quantity: "1", unitPriceMinor: 10, vatRateBp: 550 },
+          ],
+        })
+      ).json();
+      const quote = (await call("POST", `/companies/${a.companyId}/quotes/${q.id}/send`, a)).json();
+      const first = await issueInvoice(a, (await deposit(a, quote.id, { percentBp: 3000 })).json().invoiceId);
+      const second = await issueInvoice(
+        a,
+        (await deposit(a, quote.id, { percentBp: 7000 })).json().invoiceId,
+      );
+      expect(first.totalMinor + second.totalMinor).toBe(quote.totalMinor);
+      const { invoiceId } = (
+        await call("POST", `/companies/${a.companyId}/quotes/${quote.id}/invoice`, a)
+      ).json();
+      const final = await issueInvoice(a, invoiceId);
+      expect(final).toMatchObject({ subtotalMinor: 0, vatMinor: 0, totalMinor: 0, amountDueMinor: 0 });
+    });
+
     it("no deposit once the final invoice exists, and a leftover deposit draft can't be issued after it", async () => {
       const a = await account();
       const quote = await sentQuote(a);
