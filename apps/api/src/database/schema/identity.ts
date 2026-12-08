@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import {
   type AnyPgColumn,
+  boolean,
   char,
   check,
   customType,
@@ -77,6 +78,8 @@ export const companies = pgTable(
      * what they printed.
      */
     vatLiableFrom: date("vat_liable_from"),
+    /** The company pays VAT when it invoices rather than when it is paid ("option pour les débits"). */
+    vatOnDebits: boolean("vat_on_debits").notNull().default(false),
     /**
      * A legal form change that takes effect on `nextLegalFormFrom` (same legal person, same SIREN). Until that
      * date the company keeps `legalFormId`; from it, the next form applies everywhere, without a job to run.

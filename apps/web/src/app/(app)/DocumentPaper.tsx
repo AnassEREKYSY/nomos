@@ -1,4 +1,4 @@
-import type { DocumentParty, DocumentTotals } from "@nomos/shared";
+import type { DeliveryAddress, DocumentParty, DocumentTotals } from "@nomos/shared";
 import { documentTitle, formatDayFr } from "@/lib/documents";
 import { formatMoney, formatRate } from "@/lib/format";
 import styles from "./Documents.module.css";
@@ -34,6 +34,10 @@ export interface PaperProps {
   mentions: { key: string; text: string }[];
   notes: string | null;
   terms?: string | null;
+  /** Goods delivered elsewhere than the client's address. */
+  deliveryAddress?: DeliveryAddress | null;
+  /** The box the client signs on a quote ("Bon pour accord"). */
+  acceptance?: { title: string; lines: string[] } | null;
 }
 
 /**
@@ -76,6 +80,16 @@ export function DocumentPaper(props: PaperProps) {
         <Party label="Émetteur" party={props.company} />
         <Party label={isQuote ? "Destinataire" : "Facturé à"} party={props.client} />
       </div>
+      {props.deliveryAddress && props.deliveryAddress.addressLine1 ? (
+        <div className={styles.delivery}>
+          <div className={styles.partyLabel}>Adresse de livraison</div>
+          <div>{props.deliveryAddress.addressLine1}</div>
+          <div>
+            {props.deliveryAddress.postalCode} {props.deliveryAddress.city}
+          </div>
+          {props.deliveryAddress.countryCode !== "FR" ? <div>{props.deliveryAddress.countryCode}</div> : null}
+        </div>
+      ) : null}
 
       <table className={styles.paperTable}>
         <thead>
@@ -134,6 +148,16 @@ export function DocumentPaper(props: PaperProps) {
 
       {props.notes ? <div className={styles.paperNotes}>{props.notes}</div> : null}
       {props.terms ? <div className={styles.paperNotes}>{props.terms}</div> : null}
+      {props.acceptance ? (
+        <div className={styles.acceptance}>
+          <div className={styles.acceptanceTitle}>{props.acceptance.title}</div>
+          {props.acceptance.lines.map((line) => (
+            <div key={line} className={styles.acceptanceLine}>
+              {line}
+            </div>
+          ))}
+        </div>
+      ) : null}
       {props.mentions.length > 0 ? (
         <div className={styles.mentions}>
           {props.mentions.map((mention) => (

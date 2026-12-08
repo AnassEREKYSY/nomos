@@ -67,6 +67,12 @@ export function StructureForms({ companyId, initial, canEdit, isOwner, suggested
           </dl>
         </section>
 
+        {s.vatCharged ? (
+          <div className={profile.section}>
+            <VatOnDebitsForm base={base} enabled={s.vatOnDebits} canEdit={canEdit} />
+          </div>
+        ) : null}
+
         <div className={profile.section} id="activity">
           <ActivityForm base={base} activity={s.activity} canEdit={canEdit} />
         </div>
@@ -429,5 +435,39 @@ function LegalFormForm({
         {error ? <Alert>{error}</Alert> : null}
       </fieldset>
     </form>
+  );
+}
+
+function VatOnDebitsForm({ base, enabled, canEdit }: { base: string; enabled: boolean; canEdit: boolean }) {
+  const router = useRouter();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function toggle(next: boolean) {
+    setBusy(true);
+    setError(null);
+    try {
+      await api(`${base}/vat-on-debits`, { method: "PUT", body: { enabled: next } });
+      router.refresh();
+    } catch (caught) {
+      setError(message(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <fieldset className={`${docs.fieldset} ${profile.plain}`} disabled={!canEdit || busy}>
+      <legend className={docs.sectionTitle}>When you pay VAT</legend>
+      <label className={styles.check}>
+        <input type="checkbox" checked={enabled} onChange={(event) => toggle(event.target.checked)} />
+        <span>
+          I opted to pay VAT when I invoice (“option pour les débits”), not when I’m paid. Your invoices then
+          say so, as the law asks. Leave it unticked if you don’t know: services pay VAT on payment by
+          default.
+        </span>
+      </label>
+      {error ? <Alert>{error}</Alert> : null}
+    </fieldset>
   );
 }

@@ -25,6 +25,8 @@ export const mentionSchema = z.object({
   appliesTo: z.array(z.enum(["quote", "invoice", "credit_note"])).min(1),
   /** Only for business clients (B2B) when true. */
   b2bOnly: z.boolean().default(false),
+  /** Only when the company made this choice: "vat_on_debits" = it pays VAT on invoicing, not on payment. */
+  when: z.enum(["vat_on_debits"]).optional(),
   enabled: z.literal(true).default(true),
 });
 
@@ -98,6 +100,16 @@ export const ruleSetDataSchema = z
         maxTermDays: z.number().int().min(0).max(365).nullable(),
       })
       .partial(),
+    documents: z
+      .object({
+        /** What an invoice must say about the operation it bills, per category. null = nothing to print. */
+        operationCategories: z
+          .object({ goods: z.string(), services: z.string(), mixed: z.string() })
+          .nullable(),
+        /** The box a client signs on a quote to accept it. */
+        quoteAcceptance: z.object({ title: z.string().min(1), lines: z.array(z.string()) }).nullable(),
+      })
+      .partial(),
     mentions: z.array(z.union([disabledMentionSchema, mentionSchema])),
     thresholds: z.array(thresholdSchema),
     contributions: z.array(contributionRateSchema),
@@ -124,6 +136,10 @@ export interface ResolvedRules {
     resetEvery: "never" | "year";
   };
   payment: { defaultTermDays: number; maxTermDays: number | null };
+  documents: {
+    operationCategories: { goods: string; services: string; mixed: string } | null;
+    quoteAcceptance: { title: string; lines: string[] } | null;
+  };
   mentions: Mention[];
   thresholds: z.infer<typeof thresholdSchema>[];
   contributions: z.infer<typeof contributionRateSchema>[];
@@ -141,6 +157,7 @@ function emptyRules(): ResolvedRules {
       resetEvery: "never",
     },
     payment: { defaultTermDays: 30, maxTermDays: null },
+    documents: { operationCategories: null, quoteAcceptance: null },
     mentions: [],
     thresholds: [],
     contributions: [],
@@ -168,6 +185,7 @@ export function resolveRules(...layers: RuleSetData[]): ResolvedRules {
       client: { ...acc.client, ...layer.client },
       numbering: { ...acc.numbering, ...layer.numbering },
       payment: { ...acc.payment, ...layer.payment },
+      documents: { ...acc.documents, ...layer.documents },
       mentions: mergeByKey<MentionEntry>(acc.mentions, layer.mentions, (m) => m.key).filter(
         (m): m is Mention => m.enabled,
       ),

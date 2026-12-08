@@ -823,3 +823,37 @@ button.pdfLink {
   font-weight: 600;
   cursor: pointer;
 }
+
+.delivery {
+  margin: -6px 0 18px auto;
+  width: 50%;
+  font-size: 12px;
+}
+
+.acceptance {
+  margin: 18px 0 0 auto;
+  width: 55%;
+  padding: 10px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.acceptanceTitle {
+  font-weight: 600;
+  color: var(--ink);
+  margin-bottom: 6px;
+}
+
+.acceptanceLine {
+  padding: 6px 0 10px;
+}
+
+.check {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  font-size: 14px;
+  color: var(--ink-2);
+}

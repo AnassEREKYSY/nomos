@@ -23,6 +23,7 @@ import {
   assertIssuable,
   clientParty,
   companyParty,
+  defaultOperationCategory,
   mentionsFor,
 } from "./document-context.js";
 import { InvoicesRepository } from "./invoices.repository.js";
@@ -169,6 +170,7 @@ export class QuotesService {
         companySnapshot: { ...companyParty(company) },
         clientSnapshot: { ...clientParty(client) },
         mentions: mentionsFor(rules, "quote", client),
+        acceptance: rules.documents.quoteAcceptance,
       });
       await this.quotes.audit(tx, {
         companyId: scope.companyId,
@@ -222,7 +224,7 @@ export class QuotesService {
       const existing = await this.quotes.invoiceOf(tx, scope.companyId, id);
       if (existing) throw new ConflictException("This quote has already been invoiced");
       await this.context.client(tx, scope.companyId, quote.clientId);
-      const { rules } = await this.context.forIssue(tx, scope.companyId);
+      const { company, rules } = await this.context.forIssue(tx, scope.companyId);
       const lines = (await this.quotes.lines(tx, scope.companyId, id)).map(toInput);
       const { rows, totals } = priceLines(lines, rules.vat.charged, { keepRates: true });
       const invoice = await this.invoices.insert(tx, {
@@ -230,6 +232,7 @@ export class QuotesService {
         clientId: quote.clientId,
         quoteId: quote.id,
         currency: quote.currency,
+        operationCategory: defaultOperationCategory(company),
         notes: quote.notes,
         subtotalMinor: totals.subtotalMinor,
         vatMinor: totals.vatMinor,
@@ -290,6 +293,7 @@ export class QuotesService {
       notes: row.notes,
       terms: row.terms,
       mentions: draft ? [] : row.mentions,
+      acceptance: context ? context.rules.documents.quoteAcceptance : row.acceptance,
       lines: lines.map(toLine),
       sentAt: row.sentAt?.toISOString() ?? null,
       invoiceId: await this.quotes.invoiceOf(tx, scope.companyId, id),

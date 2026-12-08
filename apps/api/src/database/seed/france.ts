@@ -26,7 +26,24 @@ export const franceCountryRules: RuleSetData = {
     defaultRateCode: "standard",
   },
   company: { requiredFields: ["siren", "address"] },
-  client: { requiredFieldsB2b: ["name", "address"] },
+  // Since 1 September 2026 an invoice to a business names its SIREN (a client established elsewhere has none).
+  client: { requiredFieldsB2b: ["name", "address", "siren"] },
+  documents: {
+    operationCategories: {
+      goods: "Catégorie de l'opération : livraison de biens",
+      services: "Catégorie de l'opération : prestation de services",
+      mixed: "Catégorie de l'opération : livraison de biens et prestation de services",
+    },
+    // Not a legal mention: the customary acceptance box, so a signed quote is evidence of the agreement.
+    quoteAcceptance: {
+      title: "Bon pour accord",
+      lines: [
+        "Date :",
+        "Nom et qualité du signataire :",
+        "Signature et cachet, précédés de la mention manuscrite « Bon pour accord »",
+      ],
+    },
+  },
   numbering: {
     invoicePattern: "F-{YYYY}-{SEQ:5}",
     quotePattern: "D-{YYYY}-{SEQ:5}",
@@ -37,6 +54,14 @@ export const franceCountryRules: RuleSetData = {
   payment: { defaultTermDays: 30, maxTermDays: 60 },
   mentions: [
     { key: "late_penalty", text: LATE_PENALTY_TEXT, appliesTo: ["invoice"], b2bOnly: true, enabled: true },
+    {
+      key: "vat_on_debits",
+      text: "Option pour le paiement de la taxe d'après les débits",
+      appliesTo: ["invoice", "credit_note"],
+      b2bOnly: false,
+      when: "vat_on_debits",
+      enabled: true,
+    },
   ],
 };
 
@@ -210,6 +235,8 @@ export const FRANCE_SOURCES = [
   "https://www.legifrance.gouv.fr/codes/article_lc/LEGIARTI000045150248", // C. com. L441-10
   "https://www.legifrance.gouv.fr/codes/article_lc/LEGIARTI000006309293", // CGI art. 293 B
   "https://www.economie.gouv.fr/entreprises/gerer-sa-micro-entreprise/micro-entreprise-que-se-passe-t-il-quand-le-seuil-de-chiffre-daffaires-est-depasse",
+  "https://www.impots.gouv.fr/facturation-electronique-donnees-de-facture",
+  "https://entreprendre.service-public.gouv.fr/vosdroits/F31808",
 ];
 
 /** Countries listed in the UI but not built yet ("coming soon"). */

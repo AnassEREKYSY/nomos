@@ -9,6 +9,9 @@ import {
   type ResolvedRules,
   addDays,
   applicableMentions,
+  type DeliveryAddress,
+  type OperationCategory,
+  operationCategoryMention,
   computeTotals,
   quantityToMilli,
 } from "@nomos/shared";
@@ -120,6 +123,8 @@ export function DocumentEditor({
   const [clientId, setClientId] = useState(initial.clientId);
   const [clientKind, setClientKind] = useState<Client["kind"] | null>(null);
   const [serviceDate, setServiceDate] = useState(invoice?.serviceDate ?? "");
+  const [category, setCategory] = useState<OperationCategory | "">(invoice?.operationCategory ?? "");
+  const [delivery, setDelivery] = useState<DeliveryAddress | null>(invoice?.deliveryAddress ?? null);
   /** The draft version the server last confirmed: sent as If-Match, so a save never overwrites a newer one. */
   const versionToken = useRef(initial.version);
   const [conflict, setConflict] = useState(false);
@@ -187,7 +192,12 @@ export function DocumentEditor({
           ? { validityDays: term, terms }
           : isCredit
             ? {}
-            : { paymentTermDays: term, serviceDate: serviceDate || null }),
+            : {
+                paymentTermDays: term,
+                serviceDate: serviceDate || null,
+                operationCategory: category || null,
+                deliveryAddress: delivery,
+              }),
       },
     };
   });
@@ -516,6 +526,77 @@ export function DocumentEditor({
             </section>
           )}
 
+          {isQuote || isCredit || !rules.documents.operationCategories ? null : (
+            <section className={styles.row2}>
+              <label className={styles.label}>
+                What this invoice bills
+                <select
+                  className={styles.select}
+                  value={category}
+                  onChange={(event) => {
+                    setCategory(event.target.value as OperationCategory | "");
+                    edit();
+                  }}
+                >
+                  <option value="">Choose…</option>
+                  <option value="services">Services</option>
+                  <option value="goods">Goods</option>
+                  <option value="mixed">Goods and services</option>
+                </select>
+              </label>
+              <p className={`${styles.note} ${styles.inlineValue}`}>
+                Printed on the invoice: a mandatory mention since 1 September 2026.
+              </p>
+            </section>
+          )}
+
+          {isQuote || isCredit ? null : (
+            <section className={styles.section}>
+              <label className={styles.check}>
+                <input
+                  type="checkbox"
+                  checked={delivery !== null}
+                  onChange={(event) => {
+                    setDelivery(
+                      event.target.checked
+                        ? { addressLine1: "", postalCode: "", city: "", countryCode: "FR" }
+                        : null,
+                    );
+                    edit();
+                  }}
+                />
+                <span>Goods delivered to another address than the client’s</span>
+              </label>
+              {delivery ? (
+                <div className={styles.row2}>
+                  {(
+                    [
+                      ["addressLine1", "Street"],
+                      ["postalCode", "Postal code"],
+                      ["city", "City"],
+                      ["countryCode", "Country code"],
+                    ] as const
+                  ).map(([field, label]) => (
+                    <label key={field} className={styles.label}>
+                      {label}
+                      <input
+                        className={styles.select}
+                        value={delivery[field] ?? ""}
+                        maxLength={field === "countryCode" ? 2 : 200}
+                        onChange={(event) => {
+                          const value =
+                            field === "countryCode" ? event.target.value.toUpperCase() : event.target.value;
+                          setDelivery({ ...delivery, [field]: value });
+                          edit();
+                        }}
+                      />
+                    </label>
+                  ))}
+                </div>
+              ) : null}
+            </section>
+          )}
+
           <section className={styles.section} aria-labelledby="lines-title">
             <h2 id="lines-title" className={styles.sectionTitle}>
               Lines
@@ -709,7 +790,20 @@ export function DocumentEditor({
           totals={totals}
           vatCharged={doc.vatCharged}
           currency={doc.currency}
-          mentions={clientKind ? applicableMentions(rules.mentions, kind, clientKind) : []}
+          mentions={
+            clientKind
+              ? [
+                  ...(kind === "invoice" && category
+                    ? [operationCategoryMention(rules.documents.operationCategories, category)].filter(
+                        (m): m is { key: string; text: string } => m !== null,
+                      )
+                    : []),
+                  ...applicableMentions(rules.mentions, kind, clientKind),
+                ]
+              : []
+          }
+          deliveryAddress={isQuote || isCredit ? null : delivery}
+          acceptance={isQuote ? rules.documents.quoteAcceptance : null}
           notes={notes || null}
           terms={isQuote ? terms || null : null}
         />

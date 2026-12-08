@@ -219,6 +219,8 @@ export function DocumentView({
           mentions={doc.mentions}
           notes={doc.notes}
           terms={quote?.terms ?? null}
+          deliveryAddress={invoice?.deliveryAddress ?? null}
+          acceptance={quote?.acceptance ?? null}
         />
       </aside>
     </div>

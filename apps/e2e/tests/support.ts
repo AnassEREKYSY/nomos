@@ -41,7 +41,7 @@ export function uniqueEmail(prefix: string): string {
 export async function signUpWithCompany(
   page: Page,
   baseURL: string | undefined,
-  company: { legalFormCode?: string; legalName?: string } = {},
+  company: { legalFormCode?: string; legalName?: string; activity?: "services" | "sales" | null } = {},
 ): Promise<string> {
   const headers = { origin: new URL(baseURL ?? "http://localhost:3000").origin };
   const signUp = await page.request.post("/api/v1/auth/sign-up", {
@@ -58,7 +58,36 @@ export async function signUpWithCompany(
     },
   });
   expect(created.status(), await created.text()).toBe(201);
-  return ((await created.json()) as { id: string }).id;
+  const id = ((await created.json()) as { id: string }).id;
+  // What the company does decides what its invoices bill ("Catégorie de l'opération"). null: not said yet.
+  const activity = company.activity === undefined ? "services" : company.activity;
+  if (activity) {
+    const res = await page.request.put(`/api/v1/companies/${id}/structure/activity`, {
+      headers,
+      data: { activity },
+    });
+    expect(res.status(), await res.text()).toBe(204);
+  }
+  return id;
+}
+
+/** A valid French SIREN (Luhn), different on each call, for business clients. */
+export function randomSiren(): string {
+  const body = String(10_000_000 + Math.floor(Math.random() * 89_999_999));
+  for (let check = 0; check <= 9; check++) {
+    const digits = body + check;
+    let sum = 0;
+    for (let i = 0; i < 9; i++) {
+      let d = Number(digits[8 - i]);
+      if (i % 2 === 1) {
+        d *= 2;
+        if (d > 9) d -= 9;
+      }
+      sum += d;
+    }
+    if (sum % 10 === 0) return digits;
+  }
+  throw new Error("unreachable");
 }
 
 /** Fills the company's legal details through the API, so a test can issue documents straight away. */
@@ -89,7 +118,14 @@ export async function addClient(
   const headers = { origin: new URL(baseURL ?? "http://localhost:3000").origin };
   const res = await page.request.post(`/api/v1/companies/${companyId}/clients`, {
     headers,
-    data: { kind: "business", name, addressLine1: "4 quai Saint-Antoine", postalCode: "69002", city: "Lyon" },
+    data: {
+      kind: "business",
+      name,
+      siren: randomSiren(),
+      addressLine1: "4 quai Saint-Antoine",
+      postalCode: "69002",
+      city: "Lyon",
+    },
   });
   expect(res.status(), await res.text()).toBe(201);
   return ((await res.json()) as { id: string }).id;

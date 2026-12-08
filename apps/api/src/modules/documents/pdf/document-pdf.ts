@@ -31,6 +31,7 @@ const LABELS = {
     credits: "Avoir sur la facture",
     billTo: "Facturé à",
     quoteTo: "Destinataire",
+    deliverTo: "Adresse de livraison",
     description: "Désignation",
     quantity: "Qté",
     unitPrice: "Prix unitaire HT",
@@ -218,6 +219,26 @@ export function renderDocumentPdf(doc: Doc, options: { compress?: boolean } = {}
     CONTENT * 0.5,
   );
   y = pdf.y + 24;
+  // Goods delivered elsewhere: the address, a mandatory mention since September 2026 in France.
+  if (doc.type === "invoice" && doc.deliveryAddress) {
+    const d = doc.deliveryAddress;
+    const lines = [d.addressLine1, d.addressLine2, `${d.postalCode} ${d.city}`, d.countryCode]
+      .filter((line): line is string => Boolean(line))
+      .map(clean);
+    pdf
+      .font("medium")
+      .fontSize(8.5)
+      .fillColor(MUTED)
+      .text(L.deliverTo, MARGIN + CONTENT * 0.5, y - 12);
+    pdf
+      .font("regular")
+      .fontSize(9)
+      .fillColor(INK)
+      .text(lines.join("\n"), MARGIN + CONTENT * 0.5, pdf.y + 2, {
+        width: CONTENT * 0.5,
+      });
+    y = pdf.y + 20;
+  }
 
   // Lines table.
   const cols = doc.vatCharged
@@ -327,6 +348,31 @@ export function renderDocumentPdf(doc: Doc, options: { compress?: boolean } = {}
       .fillColor(MUTED)
       .text(clean(text), MARGIN, pdf.y + 2, { width: CONTENT * 0.7 });
     y = pdf.y + 10;
+  }
+  // The box the client signs to accept a quote ("Bon pour accord"), with room to write.
+  if (doc.type === "quote" && doc.acceptance) {
+    const width = CONTENT * 0.5;
+    const left = MARGIN + CONTENT - width;
+    const height = 26 + doc.acceptance.lines.length * 22;
+    if (y + height > A4.height - MARGIN - 60) {
+      pdf.addPage();
+      y = MARGIN;
+    }
+    pdf.roundedRect(left, y, width, height, 4).lineWidth(0.6).strokeColor(MUTED).stroke();
+    pdf
+      .font("medium")
+      .fontSize(9)
+      .fillColor(INK)
+      .text(clean(doc.acceptance.title), left + 10, y + 10, {
+        width: width - 20,
+      });
+    let line = y + 28;
+    pdf.font("regular").fontSize(8).fillColor(MUTED);
+    for (const text of doc.acceptance.lines) {
+      pdf.text(clean(text), left + 10, line, { width: width - 20 });
+      line += 22;
+    }
+    y += height + 10;
   }
   if (doc.mentions.length > 0) {
     pdf.font("regular").fontSize(8).fillColor(MUTED);
