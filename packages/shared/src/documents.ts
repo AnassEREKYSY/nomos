@@ -299,6 +299,12 @@ export type PaymentInput = z.input<typeof paymentInputSchema>;
 /** A payment as the API has checked it. */
 export type PaymentData = z.output<typeof paymentInputSchema>;
 
+/** Cancels a payment recorded by mistake. Payments are never deleted: the reversal stays in the history. */
+export const paymentReversalSchema = z.object({
+  reason: z.string().trim().min(3, "Say why, in a few words").max(300),
+});
+export type PaymentReversalInput = z.input<typeof paymentReversalSchema>;
+
 export interface Payment {
   id: string;
   amountMinor: number;
@@ -306,6 +312,8 @@ export interface Payment {
   method: PaymentMethod;
   reference: string | null;
   createdAt: string;
+  /** Set when the payment was reversed: it no longer counts. */
+  reversal: { reason: string; createdAt: string } | null;
 }
 
 export interface Invoice extends DocumentBase {
@@ -314,6 +322,10 @@ export interface Invoice extends DocumentBase {
   serviceDate: string | null;
   /** What the client still owes: the total, less issued credit notes and payments. 0 for a credit note. */
   amountDueMinor: number;
+  /** Paid more than is owed after credit notes: money to give back to the client. */
+  refundDueMinor: number;
+  /** Changes on every draft save. Send it back as If-Match so a save never overwrites a newer version. */
+  version: number;
   payments: Payment[];
   /** Derived, never stored: issued or partly paid, and past its due date. */
   overdue: boolean;
@@ -330,6 +342,7 @@ export interface Invoice extends DocumentBase {
 
 export interface Quote extends DocumentBase {
   status: QuoteStatus;
+  version: number;
   validUntil: string | null;
   validityDays: number | null;
   terms: string | null;

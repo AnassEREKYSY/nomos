@@ -1,5 +1,5 @@
 {
-  "id": "189fde22-5a4d-425f-9977-c68073884d93",
+  "id": "12ef16ff-0ea8-4156-9ec3-5206ecd9cdec",
   "prevId": "ca0d9206-fdc5-4e0b-8fe9-89cbe99b070f",
   "version": "7",
   "dialect": "postgresql",
@@ -1412,6 +1412,13 @@
           "primaryKey": false,
           "notNull": false
         },
+        "version": {
+          "name": "version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 1
+        },
         "payment_term_days": {
           "name": "payment_term_days",
           "type": "smallint",
@@ -1789,6 +1796,18 @@
           "primaryKey": false,
           "notNull": false
         },
+        "reverses_payment_id": {
+          "name": "reverses_payment_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "reason": {
+          "name": "reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "created_by": {
           "name": "created_by",
           "type": "uuid",
@@ -1811,6 +1830,22 @@
         }
       },
       "indexes": {
+        "payments_reverses_uq": {
+          "name": "payments_reverses_uq",
+          "columns": [
+            {
+              "expression": "reverses_payment_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"payments\".\"reverses_payment_id\" IS NOT NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
         "payments_company_invoice_idx": {
           "name": "payments_company_invoice_idx",
           "columns": [
@@ -1874,15 +1909,39 @@
           ],
           "onDelete": "restrict",
           "onUpdate": "no action"
+        },
+        "payments_reverses_fk": {
+          "name": "payments_reverses_fk",
+          "tableFrom": "payments",
+          "tableTo": "payments",
+          "columnsFrom": [
+            "company_id",
+            "reverses_payment_id"
+          ],
+          "columnsTo": [
+            "company_id",
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
+      "uniqueConstraints": {
+        "payments_company_id_uq": {
+          "name": "payments_company_id_uq",
+          "nullsNotDistinct": false,
+          "columns": [
+            "company_id",
+            "id"
+          ]
+        }
+      },
       "policies": {},
       "checkConstraints": {
         "payments_amount_ck": {
           "name": "payments_amount_ck",
-          "value": "\"payments\".\"amount_minor\" > 0"
+          "value": "(\"payments\".\"reverses_payment_id\" IS NULL AND \"payments\".\"amount_minor\" > 0) OR (\"payments\".\"reverses_payment_id\" IS NOT NULL AND \"payments\".\"amount_minor\" < 0 AND \"payments\".\"reason\" IS NOT NULL)"
         }
       },
       "isRLSEnabled": false
@@ -2224,6 +2283,13 @@
           "primaryKey": false,
           "notNull": true,
           "default": "'draft'"
+        },
+        "version": {
+          "name": "version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 1
         },
         "issue_date": {
           "name": "issue_date",
