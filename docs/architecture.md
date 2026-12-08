@@ -35,17 +35,22 @@ flowchart LR
 
 ## Client addresses
 
-Rate limits count per client address, so the API must know who is really asking. In production the browser reaches
-Nginx only; Nginx sends `/` to the web app and `/api` straight to the API, and sets `X-Forwarded-For` to the
-address it saw. The API runs with `TRUST_PROXY` set to Nginx's address on the Docker network, and nothing else:
+Rate limits count per client address, so the API must know who is really asking. In production Nginx runs on the
+VPS itself (the server hosts other apps), and the containers publish their ports on `127.0.0.1` only:
 
-- It never trusts a hop count of 2 or more, and never `true`: a client could then write its own address first and
-  pick a fresh one for every request.
-- The web app's port is not published. The web app also forwards `/api` (that is how development and CI reach the
-  API), passing `X-Forwarded-For` through unchanged; in production Nginx's routing and the unpublished port keep
-  that path out of reach, so the web app must never be the trusted hop.
+- Nginx sends `/api` (`location ^~ /api`) straight to the API and everything else to the web app. It sets
+  `X-Forwarded-For` to `$remote_addr`, replacing whatever the client sent rather than appending to it.
+- Connections from the host reach a container through the compose network's gateway, so that gateway is the one
+  address in `TRUST_PROXY`. Never a hop count, never `true`: a client could then write its own address first and pick
+  a fresh one for every request.
+- Postgres and Redis publish no port at all. Docker's published ports bypass the host firewall, so anything published
+  on `0.0.0.0` would be on the internet.
+- The web app also forwards `/api` (that is how development and CI reach the API), passing `X-Forwarded-For` through
+  unchanged. Nginx never sends `/api` to the web app, so in production that path is not used, and the web app is never
+  a trusted hop.
 - `apps/api/test/proxy.e2e.test.ts` checks that the header is ignored from anyone but the trusted proxy, and that a
-  forged address written before the real one changes nothing.
+  forged address written before the real one changes nothing. After each deploy, a smoke test checks that a flood
+  from one machine is limited whatever `X-Forwarded-For` it sends.
 
 ## Inside the API
 
@@ -109,6 +114,33 @@ Security is layered so that one mistake does not expose data.
 | **Database**      | The API logs in as its own role, member of `nomos_app`. Row-level security filters every tenant table on `app.company_id`, set per transaction; missing context returns no rows. Composite foreign keys stop a row from pointing at another company's data. Invoices start as drafts, issued invoices are frozen by a trigger, the audit log is append-only. | In place, covered by integration tests. |
 | **Secrets**       | Never in the repository; every pull request is scanned by the GitGuardian app.                                                                                                                                                                                                                                                                               | In place.                               |
 | **Secrets**       | Bank details encrypted by the API (AES-256-GCM) before storage.                                                                                                                                                                                                                                                                                              | Planned (Sprint 3).                     |
+
+### Production safeguards
+
+- **Session cookie:** `__Host-nomos_session` in production. The browser accepts it only over HTTPS, for path `/`
+  and this exact host, so no other app or subdomain on the server can set or overwrite it.
+- **Startup checks:** the API and the worker refuse to start in production when `DATABASE_URL` connects as a
+  superuser or a `BYPASSRLS` role, since row-level security would not apply to them. Both load the PDF fonts at
+  startup, so a missing font stops the boot, not the first invoice. The API waits up to 5 s for Redis before serving,
+  so rate limits are on from the first request.
+- **Logs:** a failed query is logged as its PostgreSQL code, constraint and table, never with its SQL text or
+  parameters, which hold client names, addresses and emails. Provider errors have credentials masked.
+- **Email:** at most 30 reminder emails per company in 24 hours, 5 in a company's first week, checked in the same
+  transaction as the claim, under a per-company lock so parallel requests can't pass it together. Failed sends
+  don't count; once the provider reports bounces, they should. Reminders go out under Nomos's sender to addresses users type, so without a cap one new
+  account could mass-mail strangers.
+- **Register lookups:** 20 a minute per session and 50 a day per account. Signing in again gives a new session,
+  not a new allowance.
+
+### Accepted for launch, to fix when email verification lands
+
+- Sign-up answers 409 when an email already has an account, so it confirms which emails are registered. Limited to
+  5 attempts a minute per address. The fix (the same answer either way, plus an email to the owner) needs email
+  verification.
+- Five wrong passwords lock an account for 15 minutes, whoever sends them. Someone who knows an email can keep that
+  account locked. The fix is an unlock link by email, or growing delays per account and address instead of a lock.
+- Reminder emails stay off in production until accounts have verified emails: the deploy does not pass `SMTP_URL`
+  to the worker yet.
 
 ## Money, numbers and dates
 

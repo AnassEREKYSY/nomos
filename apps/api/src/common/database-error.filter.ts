@@ -1,5 +1,13 @@
-import { type ArgumentsHost, Catch, HttpException, HttpStatus, Logger } from "@nestjs/common";
+import {
+  type ArgumentsHost,
+  Catch,
+  HttpException,
+  HttpStatus,
+  InternalServerErrorException,
+  Logger,
+} from "@nestjs/common";
 import { BaseExceptionFilter } from "@nestjs/core";
+import { isQueryError, pgCode, safeErrorText } from "./safe-error.js";
 
 /** PostgreSQL error codes that mean "the request broke a rule", not "the server broke". */
 const STATUS_BY_CODE: Record<string, [HttpStatus, string]> = {
@@ -9,14 +17,6 @@ const STATUS_BY_CODE: Record<string, [HttpStatus, string]> = {
   "23503": [HttpStatus.CONFLICT, "This refers to something that doesn't exist"],
   "22P02": [HttpStatus.BAD_REQUEST, "A value has the wrong format"],
 };
-
-function pgCode(error: unknown): string | undefined {
-  for (let e: unknown = error; e && typeof e === "object"; e = (e as { cause?: unknown }).cause) {
-    const code = (e as { code?: unknown }).code;
-    if (typeof code === "string" && /^[0-9A-Z]{5}$/.test(code)) return code;
-  }
-  return undefined;
-}
 
 /**
  * The database is the last line of defence (triggers, constraints). When it refuses something the API's own
@@ -29,8 +29,13 @@ export class DatabaseErrorFilter extends BaseExceptionFilter {
   override catch(exception: unknown, host: ArgumentsHost): void {
     const code = exception instanceof HttpException ? undefined : pgCode(exception);
     const mapped = code ? STATUS_BY_CODE[code] : undefined;
-    if (!mapped) return super.catch(exception, host);
-    this.logger.warn(`Refused by the database (${code}): ${(exception as Error).message}`);
+    if (!mapped) {
+      if (!code && !isQueryError(exception)) return super.catch(exception, host);
+      // An unexpected database error: logged without the query text, which holds personal data.
+      this.logger.error(`Query failed: ${safeErrorText(exception)}`);
+      return super.catch(new InternalServerErrorException(), host);
+    }
+    this.logger.warn(`Refused by the database: ${safeErrorText(exception)}`);
     const [status, message] = mapped;
     return super.catch(new HttpException({ statusCode: status, message }, status), host);
   }

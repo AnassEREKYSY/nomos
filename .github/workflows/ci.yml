@@ -22,6 +22,17 @@ jobs:
         image: redis:7-alpine
         ports:
           - 6379:6379
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: smoke
+          POSTGRES_USER: smoke_owner
+          POSTGRES_PASSWORD: ${{ github.run_id }}-smoke
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U smoke_owner -d smoke"
+          --health-interval 5s --health-timeout 3s --health-retries 10
     steps:
       - uses: actions/checkout@v4
 
@@ -44,9 +55,11 @@ jobs:
           NODE_ENV: production
           WEB_ORIGIN: https://example.com
           REDIS_URL: redis://localhost:6379
-          # The pool connects lazily: the health check does not need a database.
-          DATABASE_URL: postgres://smoke@localhost:5432/smoke
+          # A restricted role, as in production: the API refuses to start as a superuser or BYPASSRLS role.
+          DATABASE_URL: postgres://smoke:${{ github.run_id }}-app@localhost:5432/smoke
         run: |
+          psql "postgres://smoke_owner:${{ github.run_id }}-smoke@localhost:5432/smoke" \
+            -c "CREATE ROLE smoke LOGIN PASSWORD '${{ github.run_id }}-app' NOSUPERUSER NOBYPASSRLS"
           node apps/api/dist/main.js > api.log 2>&1 &
           for i in $(seq 1 20); do
             curl -fsS http://127.0.0.1:4000/api/v1/health && exit 0
@@ -72,8 +85,17 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U nomos_owner -d nomos_test"
           --health-interval 5s --health-timeout 3s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 10
     env:
       DATABASE_MIGRATION_URL: postgres://nomos_owner:${{ github.run_id }}-ci@localhost:5432/nomos_test
+      # Rate limits, the cache and the usage counters run on Redis here, as in production.
+      REDIS_URL: redis://localhost:6379
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4

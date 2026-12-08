@@ -436,6 +436,50 @@ describe.skipIf(!ownerUrl)("reminders (integration)", () => {
       expect(sentTo(a)).toHaveLength(1);
     });
 
+    it("caps the emails one company can send in 24 hours, lower in its first week", async () => {
+      const a = await account();
+      const invoices = [];
+      for (let i = 0; i < 7; i += 1) invoices.push(await issued(a));
+      const statuses: number[] = [];
+      for (const invoice of invoices.slice(0, 6)) {
+        statuses.push(
+          (await call("POST", `/companies/${a.companyId}/invoices/${invoice.id}/reminders`, a)).statusCode,
+        );
+      }
+      expect(statuses).toEqual([201, 201, 201, 201, 201, 429]);
+      expect(sentTo(a)).toHaveLength(5);
+
+      // The worker's scan respects the same allowance: nothing more goes out today.
+      await turnOn(a, [{ afterDays: 1, tone: "friendly" }]);
+      await scanIn(1);
+      expect(sentTo(a)).toHaveLength(5);
+
+      // A company older than a week has the full allowance.
+      const admin = new Client({ connectionString: ownerUrl });
+      await admin.connect();
+      await admin.query("UPDATE companies SET created_at = now() - interval '8 days' WHERE id = $1", [
+        a.companyId,
+      ]);
+      await admin.end();
+      const later = await call("POST", `/companies/${a.companyId}/invoices/${invoices[5].id}/reminders`, a);
+      expect(later.statusCode, later.body).toBe(201);
+    });
+
+    it("holds the allowance when many reminders are sent at the same moment", async () => {
+      const a = await account();
+      const invoices = [];
+      for (let i = 0; i < 12; i += 1) invoices.push(await issued(a));
+      const results = await Promise.all(
+        invoices.map((invoice) =>
+          call("POST", `/companies/${a.companyId}/invoices/${invoice.id}/reminders`, a),
+        ),
+      );
+      const codes = results.map((r) => r.statusCode);
+      expect(codes.filter((code) => code === 201)).toHaveLength(5);
+      expect(codes.filter((code) => code === 429)).toHaveLength(7);
+      expect(sentTo(a)).toHaveLength(5);
+    });
+
     it("asks for the client's email first, and refuses a paid invoice", async () => {
       const noEmail = await account({ withEmail: false });
       const invoice = await issued(noEmail);

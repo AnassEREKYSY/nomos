@@ -1,7 +1,8 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { buildCsp, newNonce } from "./lib/csp";
 
-const SESSION_COOKIE = "nomos_session";
+/** The API names it __Host-nomos_session in production (HTTPS only) and nomos_session elsewhere. */
+const SESSION_COOKIES = ["__Host-nomos_session", "nomos_session"];
 const PUBLIC_PATHS = new Set(["/sign-in", "/sign-up"]);
 
 /** Read at runtime, so one built image works in every environment. */
@@ -22,7 +23,7 @@ export function proxy(request: NextRequest): NextResponse {
     return NextResponse.rewrite(new URL(`${pathname}${search}`, apiOrigin()));
   }
 
-  if (!request.cookies.has(SESSION_COOKIE) && !PUBLIC_PATHS.has(pathname)) {
+  if (!SESSION_COOKIES.some((name) => request.cookies.has(name)) && !PUBLIC_PATHS.has(pathname)) {
     const url = request.nextUrl.clone();
     url.pathname = "/sign-in";
     url.search = "";
