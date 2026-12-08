@@ -170,6 +170,19 @@ export class CompaniesRepository {
     });
   }
 
+  /** Whether one of the user's companies has this SIREN: a second click on "create" mustn't make a twin. */
+  async sirenInUseByUser(userId: string, siren: string): Promise<boolean> {
+    const rows = await withTenant(this.database.db, { companyId: null, userId }, (tx) =>
+      tx
+        .select({ id: companies.id })
+        .from(memberships)
+        .innerJoin(companies, eq(companies.id, memberships.companyId))
+        .where(and(eq(memberships.userId, userId), sql`${companies.identifiers} ->> 'siren' = ${siren}`))
+        .limit(1),
+    );
+    return rows.length > 0;
+  }
+
   /** The companies the user belongs to. RLS shows memberships of the user only. */
   listForUser(userId: string): Promise<CompanySummary[]> {
     return withTenant(this.database.db, { companyId: null, userId }, (tx) =>

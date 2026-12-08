@@ -121,6 +121,8 @@ export const successorSchema = createCompanySchema
   .extend({
     copyClients: z.boolean().default(true),
     copyProducts: z.boolean().default(true),
+    /** Copied products at 0 % get the standard rate when the new company charges VAT. */
+    applyStandardRate: z.boolean().default(true),
   });
 export type SuccessorInput = z.infer<typeof successorSchema>;
 

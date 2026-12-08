@@ -555,6 +555,23 @@ describe.skipIf(!ownerUrl)("business structure (integration)", () => {
       );
     });
 
+    it("never twice the same new SIREN, and can keep products at 0 %", async () => {
+      const a = await account();
+      await call("POST", `/companies/${a.companyId}/products`, a, {
+        name: "Training",
+        unitPriceMinor: 50_000,
+        vatRateBp: 0,
+      });
+      const first = await call("POST", `/companies/${a.companyId}/successor`, a, {
+        ...SASU,
+        applyStandardRate: false,
+      });
+      expect(first.statusCode, first.body).toBe(201);
+      const b: Account = { ...a, companyId: first.json().id };
+      expect((await call("GET", `/companies/${b.companyId}/products`, b)).json().items[0].vatRateBp).toBe(0);
+      expect((await call("POST", `/companies/${a.companyId}/successor`, a, SASU)).statusCode).toBe(409);
+    });
+
     it("refuses the same SIREN, an invalid one, and anyone but the owner", async () => {
       const a = await account();
       const post = (body: object, who: Account = a) =>

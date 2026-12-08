@@ -57,6 +57,7 @@ export function NewCompanyForm({ companyId, currentName, forms, defaultForm }: P
           shareCapitalMinor: isCompany && capital.kind === "ok" ? capital.cents : undefined,
           copyClients: form.get("copyClients") === "on",
           copyProducts: form.get("copyProducts") === "on",
+          applyStandardRate: form.get("applyStandardRate") === "on",
         },
       });
       // Straight to the new company's details: what it still needs before its first invoice.
@@ -121,8 +122,13 @@ export function NewCompanyForm({ companyId, currentName, forms, defaultForm }: P
           </label>
           <label className={styles.check}>
             <input type="checkbox" name="copyProducts" defaultChecked />
+            <span>Your active products and services</span>
+          </label>
+          <label className={styles.check}>
+            <input type="checkbox" name="applyStandardRate" defaultChecked />
             <span>
-              Your active products and services (at the standard VAT rate if the new company charges VAT)
+              If the new company charges VAT, give the standard rate to products at 0 %. Untick if some are at
+              0 % on purpose (exports, exempt training…).
             </span>
           </label>
           <p className={docs.note}>

@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from "@nestjs/common";
 import {
   type CompanyProfile,
   type CompanyProfileInput,
@@ -134,6 +134,9 @@ export class CompaniesService {
         "A new company has its own SIREN. Keeping the same one? Change the company type in Business structure instead.",
       );
     }
+    if (input.identifiers.siren && (await this.companies.sirenInUseByUser(userId, input.identifiers.siren))) {
+      throw new ConflictException("One of your companies already has this SIREN");
+    }
     const today = todayIn(current.timeZone);
     const { rules, country } = await this.rules.forCompany(
       { countryCode, legalFormId: legalForm.id, vatLiable: false },
@@ -141,7 +144,7 @@ export class CompaniesService {
     );
     const standard = country.vat.rates.find((r) => r.code === country.vat.defaultRateCode)?.rateBp ?? 0;
     const created = await this.companies.createSuccessor(userId, companyId, legalForm.id, input, (rateBp) =>
-      rules.vat.charged && rateBp === 0 ? standard : rateBp,
+      input.applyStandardRate && rules.vat.charged && rateBp === 0 ? standard : rateBp,
     );
     const contact = created.address;
     return {
