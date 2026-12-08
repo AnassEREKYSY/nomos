@@ -35,6 +35,9 @@ export class AuthRepository {
 
   /** Returns null when the email is already taken (unique violation), without revealing it in timing. */
   async createUser(email: string, passwordHash: string, fullName: string): Promise<SessionUser | null> {
+    // An address held for a "This wasn't me" link counts as taken. No race: the hold is written while the owner
+    // still has the address, so it exists before the address could ever be free.
+    if (await this.addressReserved(email)) return null;
     const rows = await this.db
       .insert(users)
       .values({ email, passwordHash, fullName })
@@ -210,6 +213,7 @@ export class AuthRepository {
           )
           .returning({ userId: emailTokens.userId, email: emailTokens.email });
         if (!token) return null;
+        if (await this.addressReserved(token.email, token.userId, tx)) throw new AddressReserved();
         await tx
           .update(users)
           .set({ email: token.email, emailVerifiedAt: sql`now()` })
@@ -217,7 +221,7 @@ export class AuthRepository {
         return token;
       });
     } catch (error) {
-      if (pgCode(error) === "23505") return "taken";
+      if (pgCode(error) === "23505" || error instanceof AddressReserved) return "taken";
       throw error;
     }
   }
@@ -234,7 +238,9 @@ export class AuthRepository {
         and(
           eq(emailTokens.userId, userId),
           isNull(emailTokens.usedAt),
-          inArray(emailTokens.purpose, ["change_email", "reset", "revert_email"]),
+          // Not "revert_email": that link belongs to the old address, and whoever holds the account now must not
+          // be able to cancel it. It stops working only when used or expired.
+          inArray(emailTokens.purpose, ["change_email", "reset"]),
         ),
       );
   }
@@ -274,6 +280,18 @@ export class AuthRepository {
           .set({ revokedAt: new Date() })
           .where(and(eq(sessions.userId, token.userId), isNull(sessions.revokedAt)));
         await this.cancelAccountLinks(token.userId, tx);
+        // After two moves (a → b → c) the second way back went to b, which may be the attacker's own address:
+        // once the owner is back, every other way back on this account dies.
+        await tx
+          .update(emailTokens)
+          .set({ usedAt: new Date() })
+          .where(
+            and(
+              eq(emailTokens.userId, token.userId),
+              eq(emailTokens.purpose, "revert_email"),
+              isNull(emailTokens.usedAt),
+            ),
+          );
         return token.userId;
       });
     } catch (error) {
@@ -282,8 +300,34 @@ export class AuthRepository {
     }
   }
 
-  async emailInUse(email: string): Promise<boolean> {
+  /** Taken by an account, or held for another account's "This wasn't me" link. */
+  async emailInUse(email: string, forUserId?: string): Promise<boolean> {
     const [row] = await this.db.select({ id: users.id }).from(users).where(eq(users.email, email)).limit(1);
+    return Boolean(row) || (await this.addressReserved(email, forUserId));
+  }
+
+  /**
+   * While a "This wasn't me" link is unused and unexpired, the address it was sent to stays reserved for that
+   * account: otherwise whoever moved the account could sign up with the old address and make the way back fail.
+   */
+  async addressReserved(
+    email: string,
+    exceptUserId?: string,
+    db: Database | Transaction = this.db,
+  ): Promise<boolean> {
+    const [row] = await db
+      .select({ id: emailTokens.userId })
+      .from(emailTokens)
+      .where(
+        and(
+          eq(emailTokens.email, email),
+          eq(emailTokens.purpose, "revert_email"),
+          isNull(emailTokens.usedAt),
+          gt(emailTokens.expiresAt, sql`now()`),
+          exceptUserId ? ne(emailTokens.userId, exceptUserId) : undefined,
+        ),
+      )
+      .limit(1);
     return Boolean(row);
   }
 
@@ -376,3 +420,6 @@ export class AuthRepository {
     await this.db.update(sessions).set({ revokedAt: new Date() }).where(eq(sessions.tokenHash, tokenHash));
   }
 }
+
+/** Thrown inside a transaction so the spent link rolls back with it. */
+class AddressReserved extends Error {}

@@ -60,7 +60,7 @@ export class ProfileService {
     if (!this.mailer.ready) throw new ServiceUnavailableException("This server can't send email yet");
     await this.checkPassword(user, input.currentPassword);
     if (input.email === user.email) throw new ConflictException("That's already your email");
-    if (await this.repository.emailInUse(input.email)) {
+    if (await this.repository.emailInUse(input.email, user.id)) {
       throw new ConflictException("Another account uses this email");
     }
     const link = await this.auth.recordLink(user.id, "change_email", DAY_MS, undefined, input.email);

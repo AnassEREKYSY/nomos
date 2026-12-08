@@ -303,6 +303,95 @@ describe.skipIf(!ownerUrl)("profile (integration)", () => {
       expect((await signIn(theirs, NEW_PASSWORD, 11)).statusCode).toBe(401);
     });
 
+    it("whoever holds the account now can't cancel the way back", async () => {
+      const { email } = await signUp("keepway");
+      const attacker = cookieOf(await signIn(email, PASSWORD, 12));
+      const theirs = `keepway-${Date.now()}@profile.fr`;
+      await call("POST", "/auth/me/email", attacker, { email: theirs, currentPassword: PASSWORD });
+      expect(
+        (
+          await call("POST", "/auth/change-email", undefined, {
+            token: await linkFor(theirs, "change-email"),
+          })
+        ).statusCode,
+      ).toBe(204);
+      const revert = await linkFor(email, "secure-account");
+      expect((await call("POST", "/auth/sessions/sign-out-others", attacker)).statusCode).toBe(204);
+      expect(
+        (
+          await call("POST", "/auth/me/password", attacker, {
+            currentPassword: PASSWORD,
+            newPassword: "attacker picked this one",
+          })
+        ).statusCode,
+      ).toBe(204);
+      expect(
+        (await call("POST", "/auth/secure-account", undefined, { token: revert, newPassword: NEW_PASSWORD }))
+          .statusCode,
+      ).toBe(204);
+      expect((await call("GET", "/auth/me", attacker)).statusCode).toBe(401);
+      expect((await signIn(email, NEW_PASSWORD, 13)).json().user.email).toBe(email);
+    });
+
+    it("keeps the old address reserved while its way back is open", async () => {
+      const { email, cookie } = await signUp("reserve");
+      const theirs = `reserve-${Date.now()}@profile.fr`;
+      await call("POST", "/auth/me/email", cookie, { email: theirs, currentPassword: PASSWORD });
+      expect(
+        (
+          await call("POST", "/auth/change-email", undefined, {
+            token: await linkFor(theirs, "change-email"),
+          })
+        ).statusCode,
+      ).toBe(204);
+      const revert = await linkFor(email, "secure-account");
+
+      const squat = await app.inject({
+        method: "POST",
+        url: "/api/v1/auth/sign-up",
+        remoteAddress: `10.55.${testNumber}.77`,
+        headers: { origin: ORIGIN },
+        payload: { email: email.toUpperCase(), password: PASSWORD, fullName: "Squatter" },
+      });
+      expect(squat.statusCode).toBe(409);
+      const other = await signUp("reserve-other");
+      expect(
+        (await call("POST", "/auth/me/email", other.cookie, { email, currentPassword: PASSWORD })).statusCode,
+      ).toBe(409);
+
+      expect(
+        (await call("POST", "/auth/secure-account", undefined, { token: revert, newPassword: NEW_PASSWORD }))
+          .statusCode,
+      ).toBe(204);
+      expect((await signIn(email, NEW_PASSWORD, 14)).statusCode).toBe(200);
+    });
+
+    it("after two moves, the owner's way back also kills the one that went to the middle address", async () => {
+      const { email, cookie } = await signUp("twomoves");
+      const b = `b-${Date.now()}@profile.fr`;
+      const c = `c-${Date.now()}@profile.fr`;
+      await call("POST", "/auth/me/email", cookie, { email: b, currentPassword: PASSWORD });
+      await call("POST", "/auth/change-email", undefined, { token: await linkFor(b, "change-email") });
+      await call("POST", "/auth/me/email", cookie, { email: c, currentPassword: PASSWORD });
+      await call("POST", "/auth/change-email", undefined, { token: await linkFor(c, "change-email") });
+      const toOwner = await linkFor(email, "secure-account");
+      const toB = await linkFor(b, "secure-account");
+
+      expect(
+        (await call("POST", "/auth/secure-account", undefined, { token: toOwner, newPassword: NEW_PASSWORD }))
+          .statusCode,
+      ).toBe(204);
+      expect(
+        (
+          await call("POST", "/auth/secure-account", undefined, {
+            token: toB,
+            newPassword: "the attacker again",
+          })
+        ).statusCode,
+      ).toBe(400);
+      expect((await signIn(email, NEW_PASSWORD, 15)).json().user.email).toBe(email);
+    });
+
     it("refuses an address another account has, even if it took it after the link was sent", async () => {
       const first = await signUp("taker");
       const { cookie } = await signUp("mover");
