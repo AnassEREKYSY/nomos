@@ -17,7 +17,7 @@ export default async function ProductsPage() {
     <ProductsView
       companyId={company.id}
       currency={company.currency}
-      vat={rules?.vat ?? { charged: true, rates: [], defaultRateCode: null }}
+      vat={rules?.vat ?? { charged: true, rates: [], defaultRateCode: null, exemptionMentionKey: null }}
       initial={first ?? { items: [], nextCursor: null }}
     />
   );

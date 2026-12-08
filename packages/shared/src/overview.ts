@@ -1,3 +1,5 @@
+import type { MeasuredThreshold, StructureAdvice } from "./structure.js";
+
 /** The home dashboard's numbers, for the company's calendar year, in its time zone. Amounts in minor units. */
 export interface Overview {
   year: number;
@@ -23,8 +25,10 @@ export interface Overview {
     amountDueMinor: number;
   }[];
   /**
-   * Yearly ceilings the company's rules define (micro-enterprise, VAT franchise), measured against the payments
-   * received this year: an estimate to watch, not a tax statement.
+   * Yearly ceilings the company's rules define (micro-enterprise, VAT franchise) for its activity, measured
+   * against the payments received, before VAT: an estimate to watch, not a tax statement.
    */
-  thresholds: { key: string; label: string; amountMinor: number; warnAtBp: number; currentMinor: number }[];
+  thresholds: MeasuredThreshold[];
+  /** What the ceilings mean for the company's structure, and the change to schedule, if any. */
+  advice: StructureAdvice[];
 }

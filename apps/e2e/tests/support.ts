@@ -80,13 +80,19 @@ export async function completeProfile(page: Page, baseURL: string | undefined, c
 }
 
 /** A business client with a complete address, through the API. */
-export async function addClient(page: Page, baseURL: string | undefined, companyId: string, name: string) {
+export async function addClient(
+  page: Page,
+  baseURL: string | undefined,
+  companyId: string,
+  name: string,
+): Promise<string> {
   const headers = { origin: new URL(baseURL ?? "http://localhost:3000").origin };
   const res = await page.request.post(`/api/v1/companies/${companyId}/clients`, {
     headers,
     data: { kind: "business", name, addressLine1: "4 quai Saint-Antoine", postalCode: "69002", city: "Lyon" },
   });
   expect(res.status(), await res.text()).toBe(201);
+  return ((await res.json()) as { id: string }).id;
 }
 
 /**

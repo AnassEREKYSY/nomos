@@ -6,6 +6,7 @@ import {
   type CreateCompanyInput,
   type ResolvedRules,
   sirenSchema,
+  todayIn,
 } from "@nomos/shared";
 import { ReferenceRepository } from "../reference/reference.repository.js";
 import { RulesService } from "../rules/rules.service.js";
@@ -50,7 +51,15 @@ export class CompaniesService {
     const row = await this.companies.profile(userId, companyId);
     if (!row) throw new NotFoundException("Company not found");
     const { company } = row;
-    const { rules } = await this.rules.inForce(company.countryCode, company.legalFormId);
+    const today = todayIn(row.timeZone);
+    const { rules } = await this.rules.forCompany(
+      {
+        countryCode: company.countryCode,
+        legalFormId: row.legalFormId,
+        vatLiable: isVatLiable(company.vatLiableFrom, today),
+      },
+      today,
+    );
     return {
       id: company.id,
       countryCode: company.countryCode,
@@ -104,7 +113,13 @@ export class CompaniesService {
   async rulesFor(userId: string, companyId: string): Promise<ResolvedRules> {
     const company = await this.companies.findById(userId, companyId);
     if (!company) throw new NotFoundException("Company not found");
-    return (await this.rules.inForce(company.countryCode, company.legalFormId)).rules;
+    const today = todayIn(company.timeZone);
+    const regime = {
+      countryCode: company.countryCode,
+      legalFormId: company.legalFormId,
+      vatLiable: isVatLiable(company.vatLiableFrom, today),
+    };
+    return (await this.rules.forCompany(regime, today)).rules;
   }
 }
 
@@ -119,3 +134,5 @@ export function missingFields(rules: ResolvedRules, input: CreateCompanyInput): 
     (field) => !(present[field] ?? Boolean(input.identifiers[field])),
   );
 }
+
+const isVatLiable = (from: string | null, today: string) => from !== null && from <= today;

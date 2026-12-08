@@ -1,6 +1,6 @@
 import { Inject, Injectable } from "@nestjs/common";
 import { type CompanyProfileInput, type CompanySummary, type CreateCompanyInput } from "@nomos/shared";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { type DatabaseHandle, withTenant } from "../../database/client.js";
 import { DATABASE } from "../../database/database.module.js";
@@ -9,11 +9,20 @@ import { companies, countries, legalForms, memberships } from "../../database/sc
 export interface CompanyRecord {
   id: string;
   countryCode: string;
+  /** The legal form in force today, a scheduled change included. */
   legalFormId: string;
   legalFormCode: string;
   legalName: string;
   currency: string;
+  timeZone: string;
+  vatLiableFrom: string | null;
 }
+
+/**
+ * The legal form in force today in the company's country: the scheduled one once its date has come. Computed in
+ * SQL so lists and joins never show a form that no longer applies; nothing has to run on that date.
+ */
+export const effectiveLegalFormId = sql<string>`CASE WHEN ${companies.nextLegalFormFrom} <= (now() AT TIME ZONE ${countries.timeZone})::date THEN ${companies.nextLegalFormId} ELSE ${companies.legalFormId} END`;
 
 @Injectable()
 export class CompaniesRepository {
@@ -70,8 +79,8 @@ export class CompaniesRepository {
         })
         .from(memberships)
         .innerJoin(companies, eq(companies.id, memberships.companyId))
-        .innerJoin(legalForms, eq(legalForms.id, companies.legalFormId))
         .innerJoin(countries, eq(countries.code, companies.countryCode))
+        .innerJoin(legalForms, eq(legalForms.id, effectiveLegalFormId))
         .where(eq(memberships.userId, userId))
         .orderBy(asc(companies.legalName)),
     );
@@ -94,13 +103,16 @@ export class CompaniesRepository {
         .select({
           id: companies.id,
           countryCode: companies.countryCode,
-          legalFormId: companies.legalFormId,
+          legalFormId: effectiveLegalFormId,
           legalFormCode: legalForms.code,
           legalName: companies.legalName,
           currency: companies.currency,
+          timeZone: countries.timeZone,
+          vatLiableFrom: companies.vatLiableFrom,
         })
         .from(companies)
-        .innerJoin(legalForms, eq(legalForms.id, companies.legalFormId))
+        .innerJoin(countries, eq(countries.code, companies.countryCode))
+        .innerJoin(legalForms, eq(legalForms.id, effectiveLegalFormId))
         .where(eq(companies.id, companyId)),
     );
     return rows[0] ?? null;
@@ -110,9 +122,16 @@ export class CompaniesRepository {
   async profile(userId: string, companyId: string) {
     const [row] = await withTenant(this.database.db, { companyId, userId }, (tx) =>
       tx
-        .select({ company: companies, legalFormCode: legalForms.code, legalFormName: legalForms.shortName })
+        .select({
+          company: companies,
+          legalFormId: effectiveLegalFormId,
+          legalFormCode: legalForms.code,
+          legalFormName: legalForms.shortName,
+          timeZone: countries.timeZone,
+        })
         .from(companies)
-        .innerJoin(legalForms, eq(legalForms.id, companies.legalFormId))
+        .innerJoin(countries, eq(countries.code, companies.countryCode))
+        .innerJoin(legalForms, eq(legalForms.id, effectiveLegalFormId))
         .where(eq(companies.id, companyId)),
     );
     return row ?? null;

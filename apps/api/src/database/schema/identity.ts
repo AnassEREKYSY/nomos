@@ -3,6 +3,7 @@ import {
   char,
   check,
   customType,
+  date,
   index,
   integer,
   jsonb,
@@ -67,10 +68,50 @@ export const companies = pgTable(
     /** IBAN/BIC, encrypted by the API (AES-256-GCM) before storage. Never stored in clear. */
     bankDetailsEncrypted: text("bank_details_encrypted"),
     logoPath: text("logo_path"),
+    /** What the business mostly does ("sales" or "services"): picks the ceilings that apply. null = not said. */
+    activity: text("activity").$type<"sales" | "services">(),
+    /**
+     * From this date (in the company's country), the business charges VAT although its legal form doesn't by
+     * default (a French micro-entrepreneur past the franchise, or who opted in). Documents issued before keep
+     * what they printed.
+     */
+    vatLiableFrom: date("vat_liable_from"),
+    /**
+     * A legal form change that takes effect on `nextLegalFormFrom` (same legal person, same SIREN). Until that
+     * date the company keeps `legalFormId`; from it, the next form applies everywhere, without a job to run.
+     */
+    nextLegalFormId: uuid("next_legal_form_id").references(() => legalForms.id),
+    nextLegalFormFrom: date("next_legal_form_from"),
     ...timestamps,
   },
   (t) => [
     check("companies_share_capital_ck", sql`${t.shareCapitalMinor} IS NULL OR ${t.shareCapitalMinor} >= 0`),
+    check("companies_activity_ck", sql`${t.activity} IS NULL OR ${t.activity} IN ('sales', 'services')`),
+    check(
+      "companies_next_legal_form_ck",
+      sql`(${t.nextLegalFormId} IS NULL) = (${t.nextLegalFormFrom} IS NULL) AND ${t.nextLegalFormId} IS DISTINCT FROM ${t.legalFormId}`,
+    ),
+  ],
+);
+
+/** Every structure change, kept for audits: who scheduled what, from when. Never updated, never deleted. */
+export const structureChanges = pgTable(
+  "structure_changes",
+  {
+    id: id(),
+    companyId: uuid("company_id")
+      .notNull()
+      .references(() => companies.id, { onDelete: "cascade" }),
+    kind: text("kind").$type<"vat" | "legal_form" | "cancelled">().notNull(),
+    fromLegalFormId: uuid("from_legal_form_id").references(() => legalForms.id),
+    toLegalFormId: uuid("to_legal_form_id").references(() => legalForms.id),
+    effectiveOn: date("effective_on"),
+    changedBy: uuid("changed_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("structure_changes_company_idx").on(t.companyId, t.createdAt),
+    check("structure_changes_kind_ck", sql`${t.kind} IN ('vat', 'legal_form', 'cancelled')`),
   ],
 );
 
