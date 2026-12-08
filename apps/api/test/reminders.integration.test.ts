@@ -8,7 +8,7 @@ import { createApp } from "../src/app.factory.js";
 import { createDatabase } from "../src/database/client.js";
 import { runMigrations } from "../src/database/migrate.js";
 import { seedReferenceData } from "../src/database/seed/seed.js";
-import { Mailer, type OutgoingEmail } from "../src/modules/reminders/mailer.js";
+import { Mailer, type OutgoingEmail } from "../src/common/mail/mailer.js";
 import { RemindersService } from "../src/modules/reminders/reminders.service.js";
 
 /** Reminders end to end, as the restricted role, with a recording mailer. Needs DATABASE_MIGRATION_URL. */
@@ -27,6 +27,7 @@ interface Account {
   clientId: string;
   /** Unique per account: one scan covers every company, and invoice numbers repeat across companies. */
   clientEmail: string | null;
+  ownerEmail: string;
 }
 
 /** Keeps every email instead of sending it. `fail` makes the provider refuse. */
@@ -64,15 +65,17 @@ describe.skipIf(!ownerUrl)("reminders (integration)", () => {
       ...(payload === undefined ? {} : { payload: payload as object }),
     });
 
-  async function account({ withEmail = true } = {}): Promise<Account> {
+  /** Owners have confirmed their email unless a test says otherwise: Nomos sends reminders only for them. */
+  async function account({ withEmail = true, verified = true } = {}): Promise<Account> {
     accountNumber += 1;
     const clientEmail = withEmail ? `compta-${accountNumber}-${Date.now()}@atelier-martin.fr` : null;
+    const ownerEmail = `rem-${accountNumber}-${Date.now()}@test.fr`;
     const signUp = await app.inject({
       method: "POST",
       url: "/api/v1/auth/sign-up",
       remoteAddress: `10.19.${accountNumber}.1`,
       headers: { origin: ORIGIN },
-      payload: { email: `rem-${accountNumber}-${Date.now()}@test.fr`, password: PASSWORD, fullName: "Rem" },
+      payload: { email: ownerEmail, password: PASSWORD, fullName: "Rem" },
     });
     const match = /nomos_session=([^;]+)/.exec(String(signUp.headers["set-cookie"]));
     if (!match) throw new Error(`Sign-up failed: ${signUp.body}`);
@@ -110,7 +113,15 @@ describe.skipIf(!ownerUrl)("reminders (integration)", () => {
         ...(clientEmail ? { email: clientEmail } : {}),
       },
     });
-    return { cookie, companyId, clientId: client.json().id as string, clientEmail };
+    if (verified) await confirmEmail(ownerEmail);
+    return { cookie, companyId, clientId: client.json().id as string, clientEmail, ownerEmail };
+  }
+
+  async function confirmEmail(email: string) {
+    const admin = new Client({ connectionString: ownerUrl });
+    await admin.connect();
+    await admin.query("UPDATE users SET email_verified_at = now() WHERE email = $1", [email]);
+    await admin.end();
   }
 
   /** An invoice issued today, due today (payment on receipt): 1 200 € incl. VAT. */
@@ -211,7 +222,8 @@ describe.skipIf(!ownerUrl)("reminders (integration)", () => {
       const [first] = sentTo(a);
       expect(first).toMatchObject({
         to: a.clientEmail,
-        replyTo: "bonjour@studio-test.fr",
+        // The owner's confirmed address, not the company email typed into the profile.
+        replyTo: a.ownerEmail,
         fromName: "Studio Test via Nomos",
       });
       expect(first?.subject).toBe(`Rappel : facture ${invoice.number} arrivée à échéance`);
@@ -478,6 +490,22 @@ describe.skipIf(!ownerUrl)("reminders (integration)", () => {
       expect(codes.filter((code) => code === 201)).toHaveLength(5);
       expect(codes.filter((code) => code === 429)).toHaveLength(7);
       expect(sentTo(a)).toHaveLength(5);
+    });
+
+    it("sends nothing for a company whose owner hasn't confirmed their email, until they do", async () => {
+      const a = await account({ verified: false });
+      const invoice = await issued(a);
+      const manual = await call("POST", `/companies/${a.companyId}/invoices/${invoice.id}/reminders`, a);
+      expect(manual.statusCode).toBe(403);
+      expect(manual.json().message).toMatch(/Confirm your email address first/);
+      await turnOn(a, [{ afterDays: 1, tone: "friendly" }]);
+      await scanIn(1);
+      expect(sentTo(a)).toHaveLength(0);
+      expect(await history(a, invoice.id)).toEqual([]);
+
+      await confirmEmail(a.ownerEmail);
+      await scanIn(1);
+      expect(sentTo(a)).toHaveLength(1);
     });
 
     it("asks for the client's email first, and refuses a paid invoice", async () => {

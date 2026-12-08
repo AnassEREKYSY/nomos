@@ -1,5 +1,6 @@
 import {
   ConflictException,
+  ForbiddenException,
   HttpException,
   HttpStatus,
   Inject,
@@ -21,7 +22,7 @@ import { DATABASE } from "../../database/database.module.js";
 import { type Scope } from "../catalog/scope.js";
 import { InvoicesService } from "../documents/invoices.service.js";
 import { renderDocumentPdf } from "../documents/pdf/document-pdf.js";
-import { MAILER, Mailer } from "./mailer.js";
+import { MAILER, Mailer } from "../../common/mail/mailer.js";
 import { reminderEmail } from "./reminder-email.js";
 import { type Candidate, type ReminderRow, RemindersRepository } from "./reminders.repository.js";
 
@@ -187,7 +188,8 @@ export class RemindersService {
       }
       const contacts = await this.repo.contacts(tx, scope.companyId, invoice.clientId);
       toEmail = contacts.clientEmail;
-      replyTo = contacts.companyEmail;
+      // Replies go to an address someone proved they own, never to one typed into a form.
+      replyTo = contacts.ownerVerifiedEmail;
       if (!toEmail) {
         if (manual) throw new UnprocessableEntityException("Add an email address to this client first");
         return null; // Checked again next hour: the user may add the address.
@@ -203,6 +205,15 @@ export class RemindersService {
         tone = sentBefore > 0 ? "firm" : "friendly";
       }
       const ready = this.mailer.ready;
+      if (ready && !contacts.ownerVerifiedEmail) {
+        // Nomos emails clients for a company only once its owner has confirmed their own address.
+        if (manual) {
+          throw new ForbiddenException(
+            "Confirm your email address first: Nomos sends reminders only for confirmed accounts",
+          );
+        }
+        return null; // Tried again at the next scan.
+      }
       if (ready) {
         const allowance =
           Date.now() - contacts.companyCreatedAt.getTime() < NEW_COMPANY_MS
