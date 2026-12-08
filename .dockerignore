@@ -1,0 +1,19 @@
+# Build context for apps/api/Dockerfile and apps/web/Dockerfile: sources and lockfile only.
+**/node_modules
+**/dist
+**/.next
+**/.turbo
+**/coverage
+**/playwright-report
+**/test-results
+.git
+.github
+.env
+.env.*
+!.env.example
+*.log
+dump.rdb
+apps/e2e/*
+!apps/e2e/package.json
+docs
+load
