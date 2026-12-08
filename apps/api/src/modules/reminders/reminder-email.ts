@@ -17,7 +17,18 @@ const day = (iso: string | null) => (iso ? iso.split("-").reverse().join("/") : 
  * a person: no marketing, the facts first, the invoice attached. The firmer tones add the late-payment terms the
  * invoice printed (for a business client), word for word.
  */
-export function reminderEmail(invoice: Invoice, tone: ReminderTone, daysLate: number): ReminderEmail {
+const ORDINALS = ["", "Deuxième", "Troisième", "Quatrième", "Cinquième"];
+
+/**
+ * @param sentBefore reminders already sent for this invoice: the subject counts what the client actually received,
+ * whatever the tone ("Deuxième rappel" only if one went out before).
+ */
+export function reminderEmail(
+  invoice: Invoice,
+  tone: ReminderTone,
+  daysLate: number,
+  sentBefore = 0,
+): ReminderEmail {
   const number = invoice.number ?? "";
   const company = invoice.company?.name ?? "";
   const owed = money(invoice.amountDueMinor, invoice.currency);
@@ -26,9 +37,14 @@ export function reminderEmail(invoice: Invoice, tone: ReminderTone, daysLate: nu
   const facts = `la facture ${number} du ${day(invoice.issueDate)}, d'un montant de ${total}, était à régler le ${day(invoice.dueDate)}`;
   const latePenalty = invoice.mentions.find((m) => m.key === "late_penalty")?.text;
 
+  const nth = ORDINALS[sentBefore] ?? `${sentBefore + 1}e`;
   const subjects: Record<ReminderTone, string> = {
-    friendly: `Rappel : facture ${number} arrivée à échéance`,
-    firm: `Deuxième rappel : facture ${number} impayée`,
+    friendly:
+      sentBefore === 0
+        ? `Rappel : facture ${number} arrivée à échéance`
+        : `${nth} rappel : facture ${number}`,
+    firm:
+      sentBefore === 0 ? `Rappel : facture ${number} impayée` : `${nth} rappel : facture ${number} impayée`,
     final: `Dernier rappel : facture ${number} impayée depuis ${daysLate} jours`,
   };
   const bodies: Record<ReminderTone, string[]> = {

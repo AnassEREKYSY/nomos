@@ -5,6 +5,7 @@ import {
   type Reminder,
   type ReminderSettings,
   type ReminderTone,
+  todayIn,
 } from "@nomos/shared";
 import { type DatabaseHandle, withTenant } from "../../database/client.js";
 import { DATABASE } from "../../database/database.module.js";
@@ -84,20 +85,16 @@ export class RemindersService {
     return rows.map(toReminder);
   }
 
-  /** Sends a reminder now, by hand, in the friendly tone unless an earlier one went out. */
+  /**
+   * Sends a reminder now, by hand: friendly the first time, firm after that. At most once a day per invoice; that
+   * rule is checked with the invoice locked, so a double click can't send two.
+   */
   async sendNow(scope: Scope, invoiceId: string): Promise<Reminder> {
-    const invoice = await this.invoices.get(scope, invoiceId);
+    const invoice = await this.invoices.get(scope, invoiceId); // 404 for another company's invoice
     if (invoice.kind === "credit_note" || !OPEN.has(invoice.status) || invoice.amountDueMinor === 0) {
       throw new ConflictException("Only an issued invoice with something left to pay can be chased");
     }
-    const past = await this.history(scope, invoiceId);
-    const recent = past.find((r) => r.status === "sent" || r.status === "sending");
-    if (recent && Date.now() - Date.parse(recent.createdAt) < MANUAL_GAP_MS) {
-      throw new ConflictException("A reminder already went out for this invoice in the last 24 hours");
-    }
-    const tone: ReminderTone = past.some((r) => r.status === "sent") ? "firm" : "friendly";
-    const daysLate = invoice.dueDate ? Math.max(0, daysBetween(invoice.dueDate, new Date())) : 0;
-    const row = await this.deliver(scope, invoiceId, null, tone, daysLate, { manual: true });
+    const row = await this.deliver(scope, invoiceId, null, null, null, { manual: true });
     if (!row) throw new ConflictException("This invoice can't be chased any more");
     return toReminder(row);
   }
@@ -152,18 +149,21 @@ export class RemindersService {
     scope: Scope,
     invoiceId: string,
     step: number | null,
-    tone: ReminderTone,
-    daysLate: number,
+    scheduledTone: ReminderTone | null,
+    scheduledDaysLate: number | null,
     { manual }: { manual: boolean },
   ): Promise<ReminderRow | null> {
     let invoice!: Invoice;
     let toEmail: string | null = null;
     let replyTo: string | null = null;
+    let tone: ReminderTone = scheduledTone ?? "friendly";
     const claimed = await withTenant(this.db.db, scope, async (tx) => {
+      // Lock, then read in the same transaction: one connection, and a payment either lands first or waits.
       await this.repo.lockInvoice(tx, scope.companyId, invoiceId);
-      invoice = await this.invoices.get(scope, invoiceId);
-      if (invoice.kind === "credit_note" || !OPEN.has(invoice.status) || invoice.amountDueMinor === 0)
+      invoice = await this.invoices.read(tx, scope, invoiceId);
+      if (invoice.kind === "credit_note" || !OPEN.has(invoice.status) || invoice.amountDueMinor === 0) {
         return null;
+      }
       const contacts = await this.repo.contacts(tx, scope.companyId, invoice.clientId);
       toEmail = contacts.clientEmail;
       replyTo = contacts.companyEmail;
@@ -171,7 +171,20 @@ export class RemindersService {
         if (manual) throw new UnprocessableEntityException("Add an email address to this client first");
         return null; // Checked again next hour: the user may add the address.
       }
-      const email = reminderEmail(invoice, tone, daysLate);
+      const past = await this.repo.history(tx, scope.companyId, invoiceId);
+      const sentBefore = past.filter((r) => r.status === "sent").length;
+      if (manual) {
+        // Under the lock: a second click waits for the first claim, then sees it.
+        const recent = past.find((r) => r.status === "sent" || r.status === "sending");
+        if (recent && Date.now() - recent.createdAt.getTime() < MANUAL_GAP_MS) {
+          throw new ConflictException("A reminder already went out for this invoice in the last 24 hours");
+        }
+        tone = sentBefore > 0 ? "firm" : "friendly";
+      }
+      const today = todayIn(contacts.timeZone);
+      const daysLate =
+        scheduledDaysLate ?? (invoice.dueDate ? Math.max(0, daysBetweenDays(invoice.dueDate, today)) : 0);
+      const email = reminderEmail(invoice, tone, daysLate, sentBefore);
       const ready = this.mailer.ready;
       const id = await this.repo.claim(tx, {
         companyId: scope.companyId,
@@ -253,8 +266,9 @@ function toReminder(row: ReminderRow): Reminder {
   };
 }
 
-function daysBetween(isoDay: string, now: Date): number {
-  return Math.floor((now.getTime() - Date.parse(`${isoDay}T00:00:00Z`)) / 86_400_000);
+/** Whole days from one calendar day to another, both "YYYY-MM-DD". */
+function daysBetweenDays(from: string, to: string): number {
+  return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);
 }
 
 /** The provider's reason, short, without anything that could hold a credential. */

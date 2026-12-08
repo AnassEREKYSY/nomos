@@ -6,6 +6,7 @@ import {
   auditLog,
   clients,
   companies,
+  countries,
   invoices,
   reminderSettings,
   reminders,
@@ -78,10 +79,15 @@ export class RemindersRepository {
       .from(clients)
       .where(and(eq(clients.companyId, companyId), eq(clients.id, clientId)));
     const [company] = await tx
-      .select({ email: companies.email })
+      .select({ email: companies.email, timeZone: countries.timeZone })
       .from(companies)
+      .innerJoin(countries, eq(countries.code, companies.countryCode))
       .where(eq(companies.id, companyId));
-    return { clientEmail: client?.email?.trim() || null, companyEmail: company?.email?.trim() || null };
+    return {
+      clientEmail: client?.email?.trim() || null,
+      companyEmail: company?.email?.trim() || null,
+      timeZone: company?.timeZone ?? "UTC",
+    };
   }
 
   /**

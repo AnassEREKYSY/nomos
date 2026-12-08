@@ -462,6 +462,11 @@ export class InvoicesService {
     return rest;
   }
 
+  /** The invoice as `get` returns it, read inside a transaction the caller already holds (and may have locked). */
+  read(tx: Transaction, scope: Scope, id: string): Promise<Invoice> {
+    return this.load(tx, scope, id);
+  }
+
   private async load(tx: Transaction, scope: Scope, id: string): Promise<Invoice> {
     const row = await this.invoices.find(tx, scope.companyId, id);
     const lines = await this.invoices.lines(tx, scope.companyId, id);

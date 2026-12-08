@@ -1,4 +1,5 @@
 import { createTransport, type Transporter } from "nodemailer";
+import type SMTPTransport from "nodemailer/lib/smtp-transport/index.js";
 
 export interface OutgoingEmail {
   to: string;
@@ -30,7 +31,21 @@ export class SmtpMailer extends Mailer {
     private readonly fromAddress: string,
   ) {
     super();
-    this.transport = createTransport(url);
+    // Short timeouts: the scan sends one email after another, and a stuck provider must not hold it for minutes.
+    const parsed = new URL(url);
+    const secure = parsed.protocol === "smtps:";
+    const options: SMTPTransport.Options = {
+      host: parsed.hostname,
+      port: Number(parsed.port) || (secure ? 465 : 587),
+      secure,
+      ...(parsed.username
+        ? { auth: { user: decodeURIComponent(parsed.username), pass: decodeURIComponent(parsed.password) } }
+        : {}),
+      connectionTimeout: 20_000,
+      greetingTimeout: 20_000,
+      socketTimeout: 60_000,
+    };
+    this.transport = createTransport(options);
   }
 
   async send(email: OutgoingEmail): Promise<void> {
