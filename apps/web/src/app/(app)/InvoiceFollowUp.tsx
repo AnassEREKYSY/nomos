@@ -54,6 +54,7 @@ export function InvoiceFollowUp({
   const [busy, setBusy] = useState(false);
   const [reversing, setReversing] = useState<string | null>(null);
   const [reason, setReason] = useState("");
+  const [reverseError, setReverseError] = useState<string | null>(null);
 
   const [reminders, setReminders] = useState<Reminder[] | null>(null);
   const [reminderError, setReminderError] = useState<string | null>(null);
@@ -102,7 +103,7 @@ export function InvoiceFollowUp({
 
   async function reverse(paymentId: string) {
     setBusy(true);
-    setError(null);
+    setReverseError(null);
     try {
       const next = await api<Invoice>(`${base}/payments/${paymentId}/reversal`, {
         method: "POST",
@@ -112,7 +113,20 @@ export function InvoiceFollowUp({
       setReversing(null);
       setReason("");
     } catch (caught) {
-      setError(caught instanceof ApiError ? caught : "Couldn't reverse the payment.");
+      if (caught instanceof ApiError && caught.status === 409) {
+        // Someone else changed this invoice (often: reversed the same payment). Show what is true now.
+        try {
+          onChange(await api<Invoice>(base));
+        } catch {
+          // Keep the message below; a reload will catch up.
+        }
+        setReversing(null);
+        setReverseError(`${caught.message.replace(/\.?$/, ".")} The list below now shows the invoice as it is.`);
+      } else {
+        setReverseError(
+          caught instanceof ApiError ? caught.message : "Couldn't reverse the payment. Check your connection.",
+        );
+      }
     } finally {
       setBusy(false);
     }
@@ -250,6 +264,11 @@ export function InvoiceFollowUp({
           </form>
         ) : null}
 
+        {reverseError ? (
+          <p role="alert" className={styles.issues}>
+            {reverseError}
+          </p>
+        ) : null}
         {invoice.payments.length > 0 ? (
           <ul className={styles.timeline}>
             {invoice.payments.map((payment) => (
@@ -262,7 +281,7 @@ export function InvoiceFollowUp({
                   </span>
                   {payment.reversal ? (
                     <span className={styles.note}>
-                      Reversed on {formatDay(payment.reversal.createdAt.slice(0, 10))}:{" "}
+                      Reversed on {formatDay(todayIn(timeZone, new Date(payment.reversal.createdAt)))}:{" "}
                       {payment.reversal.reason}
                     </span>
                   ) : null}
@@ -292,9 +311,11 @@ export function InvoiceFollowUp({
                 ) : (
                   <Button
                     variant="quiet"
+                    aria-label={`Reverse the payment of ${money(payment.amountMinor)} on ${formatDay(payment.paidOn)}`}
                     onClick={() => {
                       setReversing(payment.id);
                       setReason("");
+                      setReverseError(null);
                     }}
                   >
                     Reverse…
@@ -340,7 +361,7 @@ export function InvoiceFollowUp({
                 <div className={styles.timelineMain}>
                   <span className={styles.timelineSubject}>{reminder.subject}</span>
                   <span className={styles.note}>
-                    {formatDay((reminder.sentAt ?? reminder.createdAt).slice(0, 10))}
+                    {formatDay(todayIn(timeZone, new Date(reminder.sentAt ?? reminder.createdAt)))}
                     {reminder.toEmail ? ` · to ${reminder.toEmail}` : ""}
                     {reminder.step === null ? " · sent by hand" : ""}
                   </span>

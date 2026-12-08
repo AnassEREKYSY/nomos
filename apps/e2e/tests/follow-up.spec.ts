@@ -42,12 +42,49 @@ test("records a partial payment, reverses it with a reason, and keeps it in the 
   await expect(payments).toContainText("VIR 1234");
   await expect(page.getByText("Partly paid")).toBeVisible();
 
-  await page.getByRole("button", { name: "Reverse…" }).click();
+  await page.getByRole("button", { name: /Reverse the payment of 250,00/ }).click();
   await page.getByLabel("Why reverse this payment").fill("Transfer bounced");
   await page.getByRole("button", { name: "Reverse", exact: true }).click();
   await expect(payments).toContainText("Transfer bounced");
   await expect(payments).toContainText("600,00");
-  await expect(page.getByRole("button", { name: "Reverse…" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /Reverse the payment/ })).toHaveCount(0);
+  noErrors();
+});
+
+test("says so when the payment was reversed elsewhere, and shows the invoice as it is now", async ({
+  page,
+  baseURL,
+}) => {
+  const noErrors = failOnConsoleErrors(page);
+  const companyId = await signUpWithCompany(page, baseURL);
+  await completeProfile(page, baseURL, companyId);
+  await addClient(page, baseURL, companyId, "Café Odéon");
+  await issueInvoice(page, "Café Odéon");
+
+  await page.getByRole("button", { name: "Record a payment" }).click();
+  await page.getByLabel("Amount received").fill("100");
+  await page.getByRole("button", { name: "Record payment" }).click();
+  const payments = page.getByRole("region", { name: "Payments" });
+  await expect(payments).toContainText("500,00"); // still owed
+  await page.getByRole("button", { name: /Reverse the payment of 100,00/ }).click();
+  await page.getByLabel("Why reverse this payment").fill("bounced cheque");
+
+  // Meanwhile, in another tab, the same payment is reversed.
+  const invoiceId = new URL(page.url()).pathname.split("/").pop();
+  const base = `/api/v1/companies/${companyId}/invoices/${invoiceId}`;
+  const headers = { origin: new URL(baseURL ?? "http://localhost:3000").origin };
+  const invoice = (await (await page.request.get(base)).json()) as { payments: { id: string }[] };
+  const elsewhere = await page.request.post(`${base}/payments/${invoice.payments[0]?.id}/reversal`, {
+    headers,
+    data: { reason: "Reversed from the other tab" },
+  });
+  expect(elsewhere.ok()).toBe(true);
+
+  await page.getByRole("button", { name: "Reverse", exact: true }).click();
+  await expect(payments.getByRole("alert")).toContainText("already reversed");
+  await expect(payments).toContainText("Reversed from the other tab");
+  await expect(payments).toContainText("600,00");
+  await expect(page.getByRole("button", { name: /Reverse the payment/ })).toHaveCount(0);
   noErrors();
 });
 
