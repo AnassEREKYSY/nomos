@@ -355,6 +355,64 @@ describe.skipIf(!ownerUrl)("reminders (integration)", () => {
     });
   });
 
+  describe("database safety", () => {
+    it("runs the cross-company functions as a dedicated role that can't bypass row-level security", async () => {
+      const owner = new Client({ connectionString: ownerUrl });
+      await owner.connect();
+      try {
+        const { rows } = await owner.query(
+          `SELECT p.proname, r.rolname, r.rolsuper, r.rolbypassrls, r.rolcanlogin
+           FROM pg_proc p JOIN pg_roles r ON r.oid = p.proowner
+           WHERE p.proname IN ('reminder_candidates', 'fail_stale_reminders') ORDER BY p.proname`,
+        );
+        expect(rows).toEqual([
+          {
+            proname: "fail_stale_reminders",
+            rolname: "nomos_reminders",
+            rolsuper: false,
+            rolbypassrls: false,
+            rolcanlogin: false,
+          },
+          {
+            proname: "reminder_candidates",
+            rolname: "nomos_reminders",
+            rolsuper: false,
+            rolbypassrls: false,
+            rolcanlogin: false,
+          },
+        ]);
+      } finally {
+        await owner.end();
+      }
+      // And it still finds what is due (the scans above prove it end to end).
+      const a = await account();
+      await turnOn(a);
+      await issued(a);
+      const result = await scanIn(2);
+      expect(result.candidates).toBeGreaterThan(0);
+    });
+
+    it("keeps reminder history: a sent reminder is never rewritten or deleted", async () => {
+      const a = await account();
+      const invoice = await issued(a);
+      const sent = (
+        await call("POST", `/companies/${a.companyId}/invoices/${invoice.id}/reminders`, a)
+      ).json();
+      const owner = new Client({ connectionString: ownerUrl });
+      await owner.connect();
+      try {
+        await expect(
+          owner.query("UPDATE reminders SET subject = 'x' WHERE id = $1", [sent.id]),
+        ).rejects.toThrow(/sending to sent or failed/);
+        await expect(owner.query("DELETE FROM reminders WHERE id = $1", [sent.id])).rejects.toThrow(
+          /never deleted/,
+        );
+      } finally {
+        await owner.end();
+      }
+    });
+  });
+
   describe("sending by hand", () => {
     it("sends now, then refuses a second one within 24 hours", async () => {
       const a = await account();
@@ -366,6 +424,16 @@ describe.skipIf(!ownerUrl)("reminders (integration)", () => {
       expect(
         (await call("POST", `/companies/${a.companyId}/invoices/${invoice.id}/reminders`, a)).statusCode,
       ).toBe(409);
+    });
+
+    it("sends one email when the button is clicked three times at once", async () => {
+      const a = await account();
+      const invoice = await issued(a);
+      const results = await Promise.all(
+        [1, 2, 3].map(() => call("POST", `/companies/${a.companyId}/invoices/${invoice.id}/reminders`, a)),
+      );
+      expect(results.map((r) => r.statusCode).sort()).toEqual([201, 409, 409]);
+      expect(sentTo(a)).toHaveLength(1);
     });
 
     it("asks for the client's email first, and refuses a paid invoice", async () => {

@@ -24,6 +24,14 @@ describe("reminderEmail", () => {
     expect(email.text).not.toContain("Pénalités");
   });
 
+  it("numbers the subject by what the client actually received, whatever the tone", () => {
+    expect(reminderEmail(invoice, "firm", 3, 0).subject).toBe("Rappel : facture F-2026-00012 impayée");
+    expect(reminderEmail(invoice, "firm", 9, 1).subject).toBe(
+      "Deuxième rappel : facture F-2026-00012 impayée",
+    );
+    expect(reminderEmail(invoice, "friendly", 9, 2).subject).toBe("Troisième rappel : facture F-2026-00012");
+  });
+
   it("quotes the late-payment terms the invoice printed in the firmer tones", () => {
     expect(reminderEmail(invoice, "firm", 7).text).toContain("trois fois le taux d'intérêt légal");
     const final = reminderEmail(invoice, "final", 20);
