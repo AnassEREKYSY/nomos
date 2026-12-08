@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  type AnyPgColumn,
   char,
   check,
   customType,
@@ -82,6 +83,10 @@ export const companies = pgTable(
      */
     nextLegalFormId: uuid("next_legal_form_id").references(() => legalForms.id),
     nextLegalFormFrom: date("next_legal_form_from"),
+    /** The company this one continues: same owner, new legal person and SIREN (EI → SASU…). */
+    predecessorCompanyId: uuid("predecessor_company_id").references((): AnyPgColumn => companies.id, {
+      onDelete: "set null",
+    }),
     ...timestamps,
   },
   (t) => [

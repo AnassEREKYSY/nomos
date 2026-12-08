@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import { api, ApiError } from "@/lib/api";
+import { switchCompany } from "@/lib/switch-company";
 import styles from "./Sidebar.module.css";
 
 const MAIN = [
@@ -35,7 +36,9 @@ const LATER = [
   { href: "/soon/accountant-export", label: "Accountant export" },
 ];
 
-export function Sidebar({ company }: { company: CompanySummary }) {
+export function Sidebar({ company, companies }: { company: CompanySummary; companies: CompanySummary[] }) {
+  const [switcher, setSwitcher] = useState(false);
+  const others = companies.filter((c) => c.id !== company.id);
   const pathname = usePathname();
   const [signOutError, setSignOutError] = useState(false);
   // Phones only: the menu folds into a top bar and opens over the page.
@@ -103,7 +106,14 @@ export function Sidebar({ company }: { company: CompanySummary }) {
         </button>
       </div>
       <div id="main-menu" className={styles.menu}>
-        <div className={styles.company}>
+        <button
+          type="button"
+          className={styles.company}
+          aria-expanded={switcher}
+          aria-controls="company-switcher"
+          aria-label={`${company.legalName}, ${company.legalFormName}. Switch company`}
+          onClick={() => setSwitcher((value) => !value)}
+        >
           <span aria-hidden="true" className={styles.mark}>
             {company.legalName.slice(0, 1).toUpperCase()}
           </span>
@@ -113,7 +123,42 @@ export function Sidebar({ company }: { company: CompanySummary }) {
               {company.legalFormName} · {company.countryCode === "FR" ? "France" : company.countryCode}
             </span>
           </span>
-        </div>
+          <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true" className={styles.chevron}>
+            <path
+              d="M4 5.5l3 3 3-3"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              fill="none"
+              strokeLinecap="round"
+            />
+          </svg>
+        </button>
+        {switcher ? (
+          <div id="company-switcher" className={styles.switcher}>
+            {others.map((other) => (
+              <button
+                key={other.id}
+                type="button"
+                className={styles.switchItem}
+                onClick={() => switchCompany(other.id)}
+              >
+                <span className={styles.companyName}>
+                  {other.legalName}
+                  <span className={styles.companyMeta}>{other.legalFormName}</span>
+                </span>
+              </button>
+            ))}
+            {company.role === "owner" ? (
+              <Link
+                href="/settings/structure/new-company"
+                className={styles.switchItem}
+                onClick={() => setOpen(false)}
+              >
+                + Start a new company
+              </Link>
+            ) : null}
+          </div>
+        ) : null}
         {MAIN.map((section) => (
           <div key={section.group}>
             <div className={styles.group}>{section.group}</div>

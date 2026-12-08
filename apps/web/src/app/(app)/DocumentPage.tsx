@@ -1,9 +1,10 @@
 import type { Invoice, Page, Product, Quote, ResolvedRules } from "@nomos/shared";
 import { notFound, redirect } from "next/navigation";
-import { currentCompany } from "@/lib/current-company";
+import { currentCompany, userCompanies } from "@/lib/current-company";
 import { serverFind, serverGet } from "@/lib/server-api";
 import { DocumentEditor } from "./DocumentEditor";
 import { DocumentView } from "./DocumentView";
+import { OtherCompanyDocument } from "./OtherCompanyDocument";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -12,7 +13,22 @@ export async function DocumentPage({ resource, id }: { resource: "invoices" | "q
   if (!UUID.test(id)) notFound();
   const { company, today } = await currentCompany();
   const doc = await serverFind<Invoice | Quote>(`/companies/${company.id}/${resource}/${id}`);
-  if (doc === undefined) notFound();
+  if (doc === undefined) {
+    // Not in the company being viewed: it may be one of the user's other companies (a link from before a switch).
+    const { companies } = await userCompanies();
+    for (const other of companies.filter((c) => c.id !== company.id)) {
+      if (await serverFind(`/companies/${other.id}/${resource}/${id}`)) {
+        return (
+          <OtherCompanyDocument
+            companyId={other.id}
+            companyName={other.legalName}
+            href={`/${resource}/${id}`}
+          />
+        );
+      }
+    }
+    notFound();
+  }
   if (doc === null) redirect("/sign-in");
   if (doc.status !== "draft") {
     return (

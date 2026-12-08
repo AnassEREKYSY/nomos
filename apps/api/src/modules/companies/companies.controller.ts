@@ -4,9 +4,12 @@ import {
   type CompanyProfileInput,
   type CompanySummary,
   type CreateCompanyInput,
+  type CreatedSuccessor,
+  type SuccessorInput,
   type ResolvedRules,
   companyProfileSchema,
   createCompanySchema,
+  successorSchema,
 } from "@nomos/shared";
 import { ZodValidationPipe } from "../../common/zod-validation.pipe.js";
 import { type AuthenticatedRequest, SessionGuard } from "../auth/session.guard.js";
@@ -29,6 +32,19 @@ export class CompaniesController {
   @Get()
   list(@Req() request: AuthenticatedRequest): Promise<CompanySummary[]> {
     return this.companies.list(request.user.id);
+  }
+
+  /** A new company continuing this one (new legal person, new SIREN). Its owner only. */
+  @Post(":companyId/successor")
+  @UseGuards(CompanyGuard)
+  successor(
+    @Req() request: CompanyRequest,
+    @Param("companyId") _companyId: string,
+    @Body(new ZodValidationPipe(successorSchema)) body: SuccessorInput,
+  ): Promise<CreatedSuccessor> {
+    if (request.companyRole !== "owner")
+      throw new ForbiddenException("Only the owner can start a new company from this one");
+    return this.companies.successor(request.user.id, request.companyId, body);
   }
 
   /** The rules in force today for this company: what the invoice editor applies. */

@@ -1,9 +1,11 @@
-import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from "@nestjs/common";
 import {
   type CompanyProfile,
   type CompanyProfileInput,
   type CompanySummary,
   type CreateCompanyInput,
+  type CreatedSuccessor,
+  type SuccessorInput,
   type ResolvedRules,
   sirenSchema,
   todayIn,
@@ -108,6 +110,59 @@ export class CompaniesService {
     }
     await this.companies.updateProfile(userId, companyId, input);
     return this.profile(userId, companyId);
+  }
+
+  /**
+   * A new company that continues this one: a new legal person, so a new SIREN, its own numbering and its own
+   * rules. The current company is left untouched: its documents, payments and reminders carry on.
+   */
+  async successor(userId: string, companyId: string, input: SuccessorInput): Promise<CreatedSuccessor> {
+    const current = await this.companies.profile(userId, companyId);
+    if (!current) throw new NotFoundException("Company not found");
+    const countryCode = current.company.countryCode;
+    const legalForm = (await this.reference.listLegalForms(countryCode)).find(
+      (f) => f.code === input.legalFormCode,
+    );
+    if (!legalForm) throw new BadRequestException("Unknown company type for this country");
+    if (countryCode === "FR" && input.identifiers.siren !== undefined) {
+      const siren = sirenSchema.safeParse(input.identifiers.siren);
+      if (!siren.success) throw new BadRequestException("This SIREN number is not valid");
+      input.identifiers.siren = siren.data;
+    }
+    if (input.identifiers.siren && input.identifiers.siren === current.company.identifiers.siren) {
+      throw new BadRequestException(
+        "A new company has its own SIREN. Keeping the same one? Change the company type in Business structure instead.",
+      );
+    }
+    if (input.identifiers.siren && (await this.companies.sirenInUseByUser(userId, input.identifiers.siren))) {
+      throw new ConflictException("One of your companies already has this SIREN");
+    }
+    const today = todayIn(current.timeZone);
+    const { rules, country } = await this.rules.forCompany(
+      { countryCode, legalFormId: legalForm.id, vatLiable: false },
+      today,
+    );
+    const standard = country.vat.rates.find((r) => r.code === country.vat.defaultRateCode)?.rateBp ?? 0;
+    const created = await this.companies.createSuccessor(userId, companyId, legalForm.id, input, (rateBp) =>
+      input.applyStandardRate && rules.vat.charged && rateBp === 0 ? standard : rateBp,
+    );
+    const contact = created.address;
+    return {
+      id: created.id,
+      copiedClients: created.copiedClients,
+      copiedProducts: created.copiedProducts,
+      missingFields: missingFields(rules, {
+        countryCode,
+        legalFormCode: legalForm.code,
+        legalName: input.legalName,
+        identifiers: input.identifiers,
+        vatNumber: input.vatNumber,
+        shareCapitalMinor: input.shareCapitalMinor,
+        addressLine1: contact.addressLine1 ?? undefined,
+        postalCode: contact.postalCode ?? undefined,
+        city: contact.city ?? undefined,
+      }),
+    };
   }
 
   async rulesFor(userId: string, companyId: string): Promise<ResolvedRules> {

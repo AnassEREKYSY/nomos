@@ -90,6 +90,8 @@ export interface CompanyProfile {
 
 export interface CompanySummary {
   id: string;
+  /** The company this one continues (a new legal person after an EI became a SASU…), if any. */
+  predecessorId: string | null;
   legalName: string;
   countryCode: string;
   legalFormCode: string;
@@ -99,4 +101,34 @@ export interface CompanySummary {
   /** The country's legal time zone: "today" on a document is today there. */
   timeZone: string;
   role: "owner" | "admin" | "member";
+}
+
+/**
+ * A new company that continues the current one: a new legal person with its own SIREN and numbering (an EI that
+ * becomes a SASU, a micro-entrepreneur who founds an EURL). Address and contact details come from the current
+ * company; clients and products are copied if asked. The current company stays as it is, with its documents.
+ */
+export const successorSchema = createCompanySchema
+  .omit({
+    countryCode: true,
+    addressLine1: true,
+    addressLine2: true,
+    postalCode: true,
+    city: true,
+    email: true,
+    phone: true,
+  })
+  .extend({
+    copyClients: z.boolean().default(true),
+    copyProducts: z.boolean().default(true),
+    /** Copied products at 0 % get the standard rate when the new company charges VAT. */
+    applyStandardRate: z.boolean().default(true),
+  });
+export type SuccessorInput = z.infer<typeof successorSchema>;
+
+export interface CreatedSuccessor {
+  id: string;
+  copiedClients: number;
+  copiedProducts: number;
+  missingFields: string[];
 }

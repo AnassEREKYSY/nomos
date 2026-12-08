@@ -479,6 +479,120 @@ describe.skipIf(!ownerUrl)("business structure (integration)", () => {
     });
   });
 
+  describe("a new company (new legal person, new SIREN)", () => {
+    const SASU = {
+      legalFormCode: "sasu",
+      legalName: "Atelier Solo SASU",
+      identifiers: { siren: "732829320", rcsCity: "Lyon" },
+      vatNumber: "FR44732829320",
+      shareCapitalMinor: 100_000,
+    };
+
+    it("copies the contact details, clients and products; VAT rates follow the new rules; the old company stays", async () => {
+      const a = await account();
+      await call("PUT", `/companies/${a.companyId}/structure/activity`, a, { activity: "services" });
+      await call("POST", `/companies/${a.companyId}/products`, a, {
+        name: "Logo",
+        unitPriceMinor: 50_000,
+        vatRateBp: 0,
+      });
+      const archived = await call("POST", `/companies/${a.companyId}/clients`, a, {
+        kind: "individual",
+        name: "Old client",
+      });
+      await call("POST", `/companies/${a.companyId}/clients/${archived.json().id}/archive`, a);
+      const oldInvoice = await invoice(a);
+
+      const res = await call("POST", `/companies/${a.companyId}/successor`, a, SASU);
+      expect(res.statusCode, res.body).toBe(201);
+      const created = res.json();
+      expect(created).toMatchObject({ copiedClients: 1, copiedProducts: 1, missingFields: [] });
+
+      const list = (await call("GET", "/companies", a)).json();
+      expect(list).toHaveLength(2);
+      expect(list.find((c: { id: string }) => c.id === created.id)).toMatchObject({
+        legalFormCode: "sasu",
+        predecessorId: a.companyId,
+        role: "owner",
+      });
+      const b: Account = { ...a, companyId: created.id };
+      expect((await call("GET", `/companies/${b.companyId}/profile`, b)).json()).toMatchObject({
+        legalName: "Atelier Solo SASU",
+        identifiers: { siren: "732829320", rcsCity: "Lyon" },
+        addressLine1: "1 rue de la Paix",
+        city: "Lyon",
+      });
+      expect((await structure(b)).activity).toBe("services");
+      const clients = (await call("GET", `/companies/${b.companyId}/clients`, b)).json();
+      expect(clients.items.map((c: { name: string }) => c.name)).toEqual(["Atelier Martin"]);
+      const productList = (await call("GET", `/companies/${b.companyId}/products`, b)).json();
+      expect(productList.items[0]).toMatchObject({ name: "Logo", vatRateBp: 2000 });
+
+      // Its own numbering, its own VAT; the old company and its invoice are untouched.
+      const first = await invoice({ ...b, clientId: clients.items[0].id });
+      expect(first).toMatchObject({ vatMinor: 20_000 });
+      expect(first.number).toMatch(/00001$/);
+      expect(
+        (await call("GET", `/companies/${a.companyId}/invoices/${oldInvoice.id}`, a)).json(),
+      ).toMatchObject({
+        number: oldInvoice.number,
+      });
+      expect((await call("GET", `/companies/${a.companyId}/products`, a)).json().items[0].vatRateBp).toBe(0);
+    });
+
+    it("can start empty, and says what the new company still needs", async () => {
+      const a = await account();
+      const res = await call("POST", `/companies/${a.companyId}/successor`, a, {
+        legalFormCode: "eurl",
+        legalName: "Solo EURL",
+        copyClients: false,
+        copyProducts: false,
+      });
+      expect(res.statusCode, res.body).toBe(201);
+      expect(res.json()).toMatchObject({ copiedClients: 0, copiedProducts: 0 });
+      expect(res.json().missingFields).toEqual(
+        expect.arrayContaining(["siren", "rcsCity", "shareCapital", "vatNumber"]),
+      );
+    });
+
+    it("never twice the same new SIREN, and can keep products at 0 %", async () => {
+      const a = await account();
+      await call("POST", `/companies/${a.companyId}/products`, a, {
+        name: "Training",
+        unitPriceMinor: 50_000,
+        vatRateBp: 0,
+      });
+      const first = await call("POST", `/companies/${a.companyId}/successor`, a, {
+        ...SASU,
+        applyStandardRate: false,
+      });
+      expect(first.statusCode, first.body).toBe(201);
+      const b: Account = { ...a, companyId: first.json().id };
+      expect((await call("GET", `/companies/${b.companyId}/products`, b)).json().items[0].vatRateBp).toBe(0);
+      expect((await call("POST", `/companies/${a.companyId}/successor`, a, SASU)).statusCode).toBe(409);
+    });
+
+    it("refuses the same SIREN, an invalid one, and anyone but the owner", async () => {
+      const a = await account();
+      const post = (body: object, who: Account = a) =>
+        call("POST", `/companies/${a.companyId}/successor`, who, { ...SASU, ...body });
+      const same = await post({ identifiers: { siren: "100000009" } });
+      expect(same.statusCode).toBe(400);
+      expect(same.json().message).toContain("own SIREN");
+      expect((await post({ identifiers: { siren: "123456789" } })).statusCode).toBe(400);
+      expect((await post({ legalFormCode: "gmbh" })).statusCode).toBe(400);
+
+      const b = await account();
+      expect((await post({}, b)).statusCode).toBe(403);
+      await admin.query("INSERT INTO memberships (company_id, user_id, role) VALUES ($1, $2, 'admin')", [
+        a.companyId,
+        b.userId,
+      ]);
+      expect((await post({}, b)).statusCode).toBe(403);
+      expect((await call("GET", "/companies", a)).json()).toHaveLength(1);
+    });
+  });
+
   it("members can read the structure; only owners and admins change it; other companies see nothing", async () => {
     const a = await account();
     const b = await account();
