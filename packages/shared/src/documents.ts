@@ -177,10 +177,14 @@ const optionalNotes = z
   .optional();
 
 /** A draft can be saved half done: lines may be empty until it is issued. */
+const isoDay = z.iso.date("Use a date like 2026-12-08");
+
 export const invoiceDraftSchema = z.object({
   clientId: z.uuid("Choose a client"),
   /** Days between the issue date and the due date. Defaults to the rules' payment term. */
   paymentTermDays: z.number().int().min(0).max(365).nullable().optional(),
+  /** When the goods were delivered or the service done, if not on the issue date (printed when set). */
+  serviceDate: isoDay.nullable().optional(),
   notes: optionalNotes,
   lines: z.array(lineInputSchema).max(MAX_LINES, `At most ${MAX_LINES} lines`),
 });
@@ -272,9 +276,45 @@ interface DocumentBase {
   updatedAt: string;
 }
 
+export const paymentMethods = ["bank_transfer", "card", "cash", "cheque", "other"] as const;
+export type PaymentMethod = (typeof paymentMethods)[number];
+
+/** A payment received against an invoice. Amounts in minor units, like every amount. */
+export const paymentInputSchema = z.object({
+  amountMinor: z
+    .number("Enter an amount")
+    .int("Use cents, a whole number")
+    .positive("Enter an amount above 0")
+    .max(MAX_LINE_MINOR, "That amount is too high"),
+  paidOn: isoDay,
+  method: z.enum(paymentMethods, "Choose how it was paid"),
+  reference: z
+    .string()
+    .trim()
+    .max(100)
+    .optional()
+    .transform((v) => (v ? v : null)),
+});
+export type PaymentInput = z.input<typeof paymentInputSchema>;
+/** A payment as the API has checked it. */
+export type PaymentData = z.output<typeof paymentInputSchema>;
+
+export interface Payment {
+  id: string;
+  amountMinor: number;
+  paidOn: string;
+  method: PaymentMethod;
+  reference: string | null;
+  createdAt: string;
+}
+
 export interface Invoice extends DocumentBase {
   kind: "standard" | "deposit" | "credit_note";
   status: InvoiceStatus;
+  serviceDate: string | null;
+  /** What the client still owes: the total, less issued credit notes and payments. 0 for a credit note. */
+  amountDueMinor: number;
+  payments: Payment[];
   /** Derived, never stored: issued or partly paid, and past its due date. */
   overdue: boolean;
   dueDate: string | null;

@@ -190,6 +190,8 @@ export const invoices = pgTable(
     status: invoiceStatus("status").notNull().default("draft"),
     issueDate: date("issue_date"),
     dueDate: date("due_date"),
+    /** Delivery or service date, printed when it differs from the issue date. */
+    serviceDate: date("service_date"),
     /** Chosen on the draft; dueDate is computed from it when the invoice is issued. */
     paymentTermDays: smallint("payment_term_days"),
     currency: char("currency", { length: 3 }).notNull(),
