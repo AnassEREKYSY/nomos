@@ -1,0 +1,18 @@
+name: Live check
+
+# Manual only: a gentle, read-only load test of the live site (load/live.js). The logs show response times only.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    name: Gentle load test on the live site
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: grafana/setup-k6-action@v1
+      - run: k6 run --summary-export=live-summary.json -e BASE=https://nomos.anasserekysy.com load/live.js

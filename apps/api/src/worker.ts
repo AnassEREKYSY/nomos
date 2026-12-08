@@ -32,6 +32,12 @@ async function bootstrap(): Promise<void> {
     { pattern: env.REMINDER_SCAN_CRON, tz: "UTC" },
     { name: "scan", opts: { removeOnComplete: 100, removeOnFail: 500 } },
   );
+  // Every 10 minutes: how full Redis is (it refuses writes when full).
+  await queue.upsertJobScheduler(
+    "redis-memory",
+    { pattern: "*/10 * * * *", tz: "UTC" },
+    { name: "redis-memory", opts: { removeOnComplete: 10, removeOnFail: 50 } },
+  );
   // Once a day, at a quiet hour: sessions and email links that ended more than 30 days ago.
   await queue.upsertJobScheduler(
     "auth-purge",
@@ -42,6 +48,7 @@ async function bootstrap(): Promise<void> {
   const worker = new Worker(
     QUEUE,
     async (job) => {
+      if (job.name === "redis-memory") return maintenance.checkRedisMemory(connection);
       if (job.name === "purge") {
         const purged = await maintenance.purgeExpiredAuth();
         Logger.log(`Auth purge: ${JSON.stringify(purged)}`, "Worker");

@@ -221,13 +221,20 @@ payment and issuing a credit note should need an owner or an admin.
 
 ## Performance
 
-- Every tenant query path is indexed: lists by company (status, due date, issue date, name), lines by their parent, payments by invoice. _In place._
-- Rule sets change a few times a year: they are cached per country, company type and day. _In place._
-- Invoice and quote lists page by keyset (created at to the microsecond, id), newest first; status filters are validated against the statuses the screens show, so "expired" means a sent quote past its validity date. _In place._
-- Client and product lists page by keyset (name, id), so page 100 costs the same as page 1, and search by any part of a name through trigram indexes. _In place._
-- Dashboard figures computed in SQL and cached briefly per company. _Planned (Sprint 4)._
-- PDFs and emails produced by the worker, so the API answers fast. _Planned (Sprint 4)._
-- Load tests (k6) against the main paths before release. _Planned (Sprint 5)._
+- Every tenant query path is indexed: lists by company (status, due date, issue date, name, newest first), lines by
+  their parent, payments by invoice and by date. Measured on 50 000 invoices and payments (one company with 30 000):
+  the invoices list went from 15 ms to 0,2 ms for the large company with its (company, created at, id) index, at any
+  page; every home-page query stays under a millisecond for a typical company.
+- Rule sets change a few times a year: they are cached per country, company type and day.
+- Invoice and quote lists page by keyset (created at to the microsecond, id), newest first; client and product lists
+  by (name, id), with trigram search. Page 100 costs the same as page 1.
+- Load tests (k6): in CI on every pull request against the production stack (50 people, API p95 under 300 ms), and
+  on the live site on demand (Actions › "Live check": 10 visitors, read-only, public pages only).
+- Page weight, compressed, first visit: about 270 KB for sign-in and the home page (JS 145 to 180 KB, of which React
+  and Next are 117 KB; fonts 69 KB, two weights of one family), about 320 KB for the invoice editor. Zod (36 KB)
+  ships to the browser on purpose: the forms validate with the same schemas as the API.
+- Redis runs with an 80 MB limit and noeviction (BullMQ needs it). The worker checks it every 10 minutes and alerts
+  past 80 % (log, and email to OPS_ALERT_EMAIL at most every 6 hours).
 
 ## Testing
 
