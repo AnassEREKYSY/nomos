@@ -119,6 +119,10 @@ export function DocumentEditor({
   const [rows, setRows] = useState<Row[]>(() => toRows(initial));
   const [clientId, setClientId] = useState(initial.clientId);
   const [clientKind, setClientKind] = useState<Client["kind"] | null>(null);
+  const [serviceDate, setServiceDate] = useState(invoice?.serviceDate ?? "");
+  /** The draft version the server last confirmed: sent as If-Match, so a save never overwrites a newer one. */
+  const versionToken = useRef(initial.version);
+  const [conflict, setConflict] = useState(false);
   const [term, setTerm] = useState<number | null>(
     isQuote ? (initial as Quote).validityDays : (invoice?.paymentTermDays ?? null),
   );
@@ -179,7 +183,11 @@ export function DocumentEditor({
         clientId,
         notes,
         lines,
-        ...(isQuote ? { validityDays: term, terms } : isCredit ? {} : { paymentTermDays: term }),
+        ...(isQuote
+          ? { validityDays: term, terms }
+          : isCredit
+            ? {}
+            : { paymentTermDays: term, serviceDate: serviceDate || null }),
       },
     };
   });
@@ -205,13 +213,19 @@ export function DocumentEditor({
           const next = await api<Doc>(`/companies/${companyId}/${resource}/${doc.id}`, {
             method: "PUT",
             body,
+            headers: { "if-match": `"${versionToken.current}"` },
           });
+          versionToken.current = next.version;
           savedRef.current = at;
           setSaved(at);
           setDoc(next);
           return true;
         } catch (caught) {
-          if (caught instanceof ApiError) {
+          if (caught instanceof ApiError && caught.status === 409) {
+            // Changed in another tab or by a colleague: never overwrite their work.
+            setConflict(true);
+            setSaveError("This draft was changed somewhere else. Reload the page to see the latest version.");
+          } else if (caught instanceof ApiError) {
             const byField: Record<string, string> = {};
             for (const issue of caught.issues) {
               const match = /^lines\.(\d+)\.(\w+)$/.exec(issue.field);
@@ -240,10 +254,10 @@ export function DocumentEditor({
 
   // Autosave after a pause in typing.
   useEffect(() => {
-    if (!dirty || !valid) return;
+    if (!dirty || !valid || conflict) return;
     const timer = setTimeout(() => void saveLatest(), 900);
     return () => clearTimeout(timer);
-  }, [dirty, valid, version, saveLatest]);
+  }, [dirty, valid, version, saveLatest, conflict]);
 
   // Leaving with edits not yet on the server asks first.
   useEffect(() => {
@@ -481,6 +495,27 @@ export function DocumentEditor({
             </section>
           )}
 
+          {isQuote || isCredit ? null : (
+            <section className={styles.row2}>
+              <label className={styles.label}>
+                Delivery or service date
+                <input
+                  type="date"
+                  className={styles.select}
+                  value={serviceDate}
+                  onChange={(event) => {
+                    setServiceDate(event.target.value);
+                    edit();
+                  }}
+                />
+              </label>
+              <p className={`${styles.note} ${styles.inlineValue}`}>
+                Leave it empty when it's the day you issue the invoice. Printed on the invoice when it
+                differs.
+              </p>
+            </section>
+          )}
+
           <section className={styles.section} aria-labelledby="lines-title">
             <h2 id="lines-title" className={styles.sectionTitle}>
               Lines
@@ -654,6 +689,7 @@ export function DocumentEditor({
           issueDate={null}
           untilDate={null}
           untilHint={untilHint}
+          serviceDate={isQuote || isCredit ? null : serviceDate || null}
           creditedNumber={invoice?.creditedInvoiceNumber ?? null}
           company={doc.company}
           client={doc.client}

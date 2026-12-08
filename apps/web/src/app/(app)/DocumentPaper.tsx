@@ -22,6 +22,8 @@ export interface PaperProps {
   untilDate: string | null;
   /** For a draft: what the dates will be if it is issued today. */
   untilHint?: string | null;
+  /** Delivery or service date, printed when set and different from the issue date. */
+  serviceDate?: string | null;
   creditedNumber?: string | null;
   company: DocumentParty | null;
   client: DocumentParty | null;
@@ -58,6 +60,9 @@ export function DocumentPaper(props: PaperProps) {
         </div>
         <div className={styles.paperDates}>
           <div>Date d'émission : {props.issueDate ? formatDayFr(props.issueDate) : "à l'émission"}</div>
+          {props.serviceDate && props.serviceDate !== props.issueDate ? (
+            <div>Date de la prestation : {formatDayFr(props.serviceDate)}</div>
+          ) : null}
           {props.kind === "credit_note" ? null : (
             <div>
               {isQuote ? "Valable jusqu'au" : "Échéance"} :{" "}
