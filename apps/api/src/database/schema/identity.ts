@@ -109,3 +109,20 @@ export const sessions = pgTable(
   },
   (t) => [index("sessions_user_idx").on(t.userId)],
 );
+
+/** Single-use links sent by email (verify an address, unlock an account). Only the token's hash is stored. */
+export const emailTokens = pgTable(
+  "email_tokens",
+  {
+    id: id(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    purpose: text("purpose").$type<"verify" | "unlock">().notNull(),
+    tokenHash: text("token_hash").notNull().unique("email_tokens_token_hash_uq"),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    usedAt: timestamp("used_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index("email_tokens_user_idx").on(table.userId, table.purpose, table.createdAt.desc())],
+);
