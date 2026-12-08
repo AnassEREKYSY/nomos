@@ -26,6 +26,7 @@ const LABELS = {
     draftNote: "Brouillon sans valeur légale",
     issued: "Date d'émission",
     due: "Échéance",
+    service: "Date de la prestation",
     validUntil: "Valable jusqu'au",
     credits: "Avoir sur la facture",
     billTo: "Facturé à",
@@ -190,6 +191,9 @@ export function renderDocumentPdf(doc: Doc, options: { compress?: boolean } = {}
       align: "right",
     });
   const meta: [string, string][] = [[L.issued, day(doc.issueDate)]];
+  if (doc.type === "invoice" && doc.serviceDate && doc.serviceDate !== doc.issueDate) {
+    meta.push([L.service, day(doc.serviceDate)]);
+  }
   if (doc.type === "invoice" && doc.kind !== "credit_note") meta.push([L.due, day(doc.dueDate)]);
   if (doc.type === "invoice" && doc.creditedInvoiceNumber)
     meta.push([L.credits, clean(doc.creditedInvoiceNumber)]);

@@ -122,6 +122,15 @@ Security is layered so that one mistake does not expose data.
 - **Document numbers** come from a gapless sequence (`nextSequenceValue`) that the API takes inside the transaction that issues the document. A rollback returns the number, concurrent issuers wait for each other. The database guarantees a number is unique per company.
 - **Dates** that are legal facts (issue date, due date, the day a payment was received) are `date`; system events (issued at, created at) are `timestamptz`.
 
+## Payments
+
+- **What is owed** is the total, less issued credit notes, less payments. A payment can never exceed it or be dated in the future (in the company's time zone). It may be dated before the invoice, since clients often pay at order or on delivery, but not more than a year before. The invoice row is locked while a payment is written, so two payments at once can't overpay it.
+- **Unalterable**: a payment is never deleted or edited; a database trigger refuses both, even for the owner role, and the application role has no UPDATE or DELETE grant on the table. A mistake is corrected by a reversal: a row for the opposite amount that points to the payment it cancels, with a reason and its author. The trigger checks that a reversal cancels exactly one payment of the same invoice. A reversal is dated the day it is made, not the date of the payment it cancels, so exports and reports see when the correction happened. `amount_paid_minor` on the invoice is the sum of its payment rows; it is written in the same locked transaction, and a test checks it against the sum. French rules require payment records to be unalterable for VAT-registered businesses selling to individuals (art. 286 I 3° bis CGI). Nomos does not yet produce the daily, monthly and yearly closings of certified cash-register software: payment recording is presented as follow-up of what has been paid.
+- **Status** comes from one function (`settle.ts`), used after a payment, after a reversal and after a credit note: issued, partially paid, paid, or cancelled when nothing is owed and nothing is paid. A unit test checks every result against the moves the database guard allows.
+- **Refund owed**: paid more than what is owed after credit notes shows as `refundDueMinor`.
+- **Drafts edited in two places**: each save bumps an integer `version`; a save sent with `If-Match` and an older version gets 409 instead of overwriting.
+- **Service date**: optional on an invoice (not a credit note), frozen at issue, printed when it differs from the issue date.
+
 ## Documents as PDF
 
 - **Source of truth**: a PDF is rendered from the document as the API returns it. An issued one prints its frozen parties, mentions and per-rate VAT (`vat_by_rate`, the legal amount), so a reprint is identical. Drafts carry a "BROUILLON" watermark and no number.

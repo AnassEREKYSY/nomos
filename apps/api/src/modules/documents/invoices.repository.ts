@@ -3,9 +3,11 @@ import { Injectable } from "@nestjs/common";
 import { type InvoiceListQuery } from "@nomos/shared";
 import { and, asc, desc, eq, ilike, inArray, ne, or, sql } from "drizzle-orm";
 import { containsPattern } from "../../common/pagination.js";
+import { type PgUpdateSetSource } from "drizzle-orm/pg-core";
 import { type Transaction } from "../../database/client.js";
-import { auditLog, clients, invoiceLines, invoices } from "../../database/schema/index.js";
+import { auditLog, clients, invoiceLines, invoices, payments } from "../../database/schema/index.js";
 
+export type PaymentRow = typeof payments.$inferSelect;
 export type InvoiceRow = typeof invoices.$inferSelect;
 export type InvoiceLineRow = typeof invoiceLines.$inferSelect;
 type LineValues = Omit<typeof invoiceLines.$inferInsert, "companyId" | "invoiceId">;
@@ -40,7 +42,7 @@ export class InvoicesRepository {
     tx: Transaction,
     companyId: string,
     id: string,
-    values: Partial<typeof invoices.$inferInsert>,
+    values: PgUpdateSetSource<typeof invoices>,
   ): Promise<InvoiceRow> {
     const [row] = await tx
       .update(invoices)
@@ -136,6 +138,19 @@ export class InvoicesRepository {
       )
       .orderBy(desc(invoices.createdAt), desc(invoices.id))
       .limit(query.limit + 1);
+  }
+
+  payments(tx: Transaction, companyId: string, invoiceId: string) {
+    return tx
+      .select()
+      .from(payments)
+      .where(and(eq(payments.companyId, companyId), eq(payments.invoiceId, invoiceId)))
+      .orderBy(asc(payments.paidOn), asc(payments.createdAt));
+  }
+
+  async insertPayment(tx: Transaction, values: typeof payments.$inferInsert): Promise<string> {
+    const [row] = await tx.insert(payments).values(values).returning({ id: payments.id });
+    return (row as { id: string }).id;
   }
 
   async audit(

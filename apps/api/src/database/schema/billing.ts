@@ -138,6 +138,8 @@ export const quotes = pgTable(
     clientId: uuid("client_id").notNull(),
     number: text("number"),
     status: quoteStatus("status").notNull().default("draft"),
+    /** Bumped on every draft save: the If-Match token, so a stale save is refused even within one millisecond. */
+    version: integer("version").notNull().default(1),
     issueDate: date("issue_date"),
     validUntil: date("valid_until"),
     /** Chosen on the draft; validUntil is computed from it when the quote is sent. */
@@ -190,6 +192,10 @@ export const invoices = pgTable(
     status: invoiceStatus("status").notNull().default("draft"),
     issueDate: date("issue_date"),
     dueDate: date("due_date"),
+    /** Delivery or service date, printed when it differs from the issue date. */
+    serviceDate: date("service_date"),
+    /** Bumped on every draft save: the If-Match token, so a stale save is refused even within one millisecond. */
+    version: integer("version").notNull().default(1),
     /** Chosen on the draft; dueDate is computed from it when the invoice is issued. */
     paymentTermDays: smallint("payment_term_days"),
     currency: char("currency", { length: 3 }).notNull(),
@@ -301,6 +307,11 @@ export const invoiceLines = pgTable(
   ],
 );
 
+/**
+ * Payments received. Never edited or deleted (a database guard refuses it): French rules require payment records
+ * to be unalterable. A mistake is corrected by a reversal, a row with the opposite amount that points to the
+ * payment it cancels, with a reason. What was paid is the sum of all rows.
+ */
 export const payments = pgTable(
   "payments",
   {
@@ -311,6 +322,10 @@ export const payments = pgTable(
     paidOn: date("paid_on").notNull(),
     method: paymentMethod("method").notNull(),
     reference: text("reference"),
+    /** Set on a reversal: the payment it cancels. */
+    reversesPaymentId: uuid("reverses_payment_id"),
+    /** Why a payment was reversed. Required on a reversal. */
+    reason: text("reason"),
     createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
     ...timestamps,
   },
@@ -320,7 +335,19 @@ export const payments = pgTable(
       columns: [t.companyId, t.invoiceId],
       foreignColumns: [invoices.companyId, invoices.id],
     }).onDelete("restrict"),
+    unique("payments_company_id_uq").on(t.companyId, t.id),
+    foreignKey({
+      name: "payments_reverses_fk",
+      columns: [t.companyId, t.reversesPaymentId],
+      foreignColumns: [t.companyId, t.id],
+    }).onDelete("restrict"),
+    uniqueIndex("payments_reverses_uq")
+      .on(t.reversesPaymentId)
+      .where(sql`${t.reversesPaymentId} IS NOT NULL`),
     index("payments_company_invoice_idx").on(t.companyId, t.invoiceId),
-    check("payments_amount_ck", sql`${t.amountMinor} > 0`),
+    check(
+      "payments_amount_ck",
+      sql`(${t.reversesPaymentId} IS NULL AND ${t.amountMinor} > 0) OR (${t.reversesPaymentId} IS NOT NULL AND ${t.amountMinor} < 0 AND ${t.reason} IS NOT NULL)`,
+    ),
   ],
 );

@@ -599,6 +599,269 @@ describe.skipIf(!ownerUrl)("quotes, invoices and credit notes (integration)", ()
     });
   });
 
+  describe("payments", () => {
+    /** An issued invoice of 2 592 € (2 160 € + 20 % VAT). */
+    async function issued(a: Account) {
+      const d = await draft(a);
+      const res = await call("POST", `/companies/${a.companyId}/invoices/${d.id}/issue`, a);
+      expect(res.statusCode, res.body).toBe(200);
+      return res.json();
+    }
+    const today = () => todayIn("Europe/Paris");
+    const pay = (a: Account, id: string, body: Record<string, unknown>) =>
+      call("POST", `/companies/${a.companyId}/invoices/${id}/payments`, a, {
+        paidOn: today(),
+        method: "bank_transfer",
+        ...body,
+      });
+
+    it("goes from issued to partly paid to paid, and says what is still owed", async () => {
+      const a = await account();
+      const invoice = await issued(a);
+      expect(invoice).toMatchObject({ status: "issued", amountDueMinor: 259_200, payments: [] });
+
+      const part = await pay(a, invoice.id, { amountMinor: 100_000, reference: "VIR 1234" });
+      expect(part.statusCode, part.body).toBe(201);
+      expect(part.json()).toMatchObject({
+        status: "partially_paid",
+        amountPaidMinor: 100_000,
+        amountDueMinor: 159_200,
+      });
+      expect(part.json().payments).toEqual([
+        expect.objectContaining({ amountMinor: 100_000, method: "bank_transfer", reference: "VIR 1234" }),
+      ]);
+
+      const rest = await pay(a, invoice.id, { amountMinor: 159_200, method: "card" });
+      expect(rest.json()).toMatchObject({ status: "paid", amountDueMinor: 0, overdue: false });
+      // Nothing left: a further payment is a conflict.
+      expect((await pay(a, invoice.id, { amountMinor: 1 })).statusCode).toBe(409);
+    });
+
+    it("never takes more than what is left, a date in the future, or one more than a year before the invoice", async () => {
+      const a = await account();
+      const invoice = await issued(a);
+      const over = await pay(a, invoice.id, { amountMinor: 259_201 });
+      expect(over.statusCode).toBe(422);
+      expect(over.json().issues[0]).toMatchObject({ field: "amountMinor" });
+      expect(over.json().issues[0].message).toContain("2 592,00");
+      const tomorrow = new Date(`${today()}T12:00:00Z`);
+      tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
+      expect(
+        (await pay(a, invoice.id, { amountMinor: 100, paidOn: tomorrow.toISOString().slice(0, 10) }))
+          .statusCode,
+      ).toBe(422);
+      expect((await pay(a, invoice.id, { amountMinor: 100, paidOn: "2020-01-01" })).statusCode).toBe(422);
+      // Paid at order, the day before the invoice: a true date, accepted.
+      const yesterday = new Date(`${today()}T12:00:00Z`);
+      yesterday.setUTCDate(yesterday.getUTCDate() - 1);
+      expect(
+        (await pay(a, invoice.id, { amountMinor: 100, paidOn: yesterday.toISOString().slice(0, 10) }))
+          .statusCode,
+      ).toBe(201);
+      expect((await pay(a, invoice.id, { amountMinor: 10.5 })).statusCode).toBe(400);
+      expect((await pay(a, invoice.id, { amountMinor: 100, method: "bitcoin" })).statusCode).toBe(400);
+    });
+
+    it("refuses payments on a draft, a credit note, or a cancelled invoice", async () => {
+      const a = await account();
+      const d = await draft(a);
+      expect((await pay(a, d.id, { amountMinor: 100 })).statusCode).toBe(409);
+      const invoice = await issued(a);
+      const note = (
+        await call("POST", `/companies/${a.companyId}/invoices/${invoice.id}/credit-notes`, a, {})
+      ).json();
+      await call("POST", `/companies/${a.companyId}/invoices/${note.id}/issue`, a);
+      expect((await pay(a, note.id, { amountMinor: 100 })).statusCode).toBe(422);
+      expect((await pay(a, invoice.id, { amountMinor: 100 })).statusCode).toBe(409);
+    });
+
+    it("lets two payments at the same moment never add up to more than the invoice", async () => {
+      const a = await account();
+      const invoice = await issued(a);
+      const results = await Promise.all([
+        pay(a, invoice.id, { amountMinor: 200_000 }),
+        pay(a, invoice.id, { amountMinor: 200_000 }),
+      ]);
+      expect(results.map((r) => r.statusCode).sort()).toEqual([201, 422]);
+      const after = (await call("GET", `/companies/${a.companyId}/invoices/${invoice.id}`, a)).json();
+      expect(after).toMatchObject({ amountPaidMinor: 200_000, status: "partially_paid" });
+    });
+
+    it("reverses a payment recorded by mistake: it stays in the history, and the invoice is owed again", async () => {
+      const a = await account();
+      const invoice = await issued(a);
+      const paid = (
+        await pay(a, invoice.id, { amountMinor: 259_200, method: "cheque", reference: "CHQ 88" })
+      ).json();
+      expect(paid.status).toBe("paid");
+      const reverse = (paymentId: string, body: unknown) =>
+        call(
+          "POST",
+          `/companies/${a.companyId}/invoices/${invoice.id}/payments/${paymentId}/reversal`,
+          a,
+          body,
+        );
+      expect((await reverse(paid.payments[0].id, {})).statusCode).toBe(400);
+      const undone = await reverse(paid.payments[0].id, { reason: "Cheque bounced" });
+      expect(undone.statusCode, undone.body).toBe(201);
+      expect(undone.json()).toMatchObject({ status: "issued", amountPaidMinor: 0, amountDueMinor: 259_200 });
+      expect(undone.json().payments).toEqual([
+        expect.objectContaining({
+          amountMinor: 259_200,
+          reference: "CHQ 88",
+          reversal: expect.objectContaining({ reason: "Cheque bounced" }),
+        }),
+      ]);
+      expect((await reverse(paid.payments[0].id, { reason: "Again" })).statusCode).toBe(409);
+      // The stored amount paid is always the sum of the payment rows, reversals included.
+      const owner = new Client({ connectionString: ownerUrl });
+      await owner.connect();
+      try {
+        const { rows } = await owner.query(
+          `SELECT i.amount_paid_minor AS stored, coalesce(sum(p.amount_minor), 0) AS summed
+           FROM invoices i LEFT JOIN payments p ON p.invoice_id = i.id WHERE i.id = $1 GROUP BY i.id`,
+          [invoice.id],
+        );
+        expect(Number(rows[0].stored)).toBe(Number(rows[0].summed));
+      } finally {
+        await owner.end();
+      }
+    });
+
+    it("never deletes or edits a payment, even for the database owner", async () => {
+      const a = await account();
+      const invoice = await issued(a);
+      const paid = (await pay(a, invoice.id, { amountMinor: 1_000 })).json();
+      const owner = new Client({ connectionString: ownerUrl });
+      await owner.connect();
+      try {
+        await owner.query("SELECT set_config('app.company_id', $1, false)", [a.companyId]);
+        await expect(
+          owner.query("DELETE FROM payments WHERE id = $1", [paid.payments[0].id]),
+        ).rejects.toThrow(/never deleted/);
+        await expect(
+          owner.query("UPDATE payments SET amount_minor = 1 WHERE id = $1", [paid.payments[0].id]),
+        ).rejects.toThrow(/never edited/);
+        // A reversal must cancel one payment of the same invoice, for its exact amount.
+        await expect(
+          owner.query(
+            `INSERT INTO payments (company_id, invoice_id, amount_minor, paid_on, method, reverses_payment_id, reason)
+             VALUES ($1, $2, -1, current_date, 'cash', $3, 'half')`,
+            [a.companyId, invoice.id, paid.payments[0].id],
+          ),
+        ).rejects.toThrow(/exact amount/);
+      } finally {
+        await owner.end();
+      }
+    });
+
+    it("cancels a paid invoice that was fully credited once its payment is reversed", async () => {
+      const a = await account();
+      const invoice = await issued(a);
+      const paid = (await pay(a, invoice.id, { amountMinor: 259_200 })).json();
+      const note = (
+        await call("POST", `/companies/${a.companyId}/invoices/${invoice.id}/credit-notes`, a, {})
+      ).json();
+      await call("POST", `/companies/${a.companyId}/invoices/${note.id}/issue`, a);
+      const credited = (await call("GET", `/companies/${a.companyId}/invoices/${invoice.id}`, a)).json();
+      // Paid, then credited in full: still paid, and the money is owed back.
+      expect(credited).toMatchObject({ status: "paid", amountDueMinor: 0, refundDueMinor: 259_200 });
+      const refunded = await call(
+        "POST",
+        `/companies/${a.companyId}/invoices/${invoice.id}/payments/${paid.payments[0].id}/reversal`,
+        a,
+        { reason: "Refunded to the client" },
+      );
+      expect(refunded.statusCode, refunded.body).toBe(201);
+      expect(refunded.json()).toMatchObject({ status: "cancelled", refundDueMinor: 0, amountDueMinor: 0 });
+    });
+
+    it("counts credit notes: a partly paid invoice credited for the rest is paid", async () => {
+      const a = await account();
+      const invoice = await issued(a);
+      await pay(a, invoice.id, { amountMinor: 192_000 });
+      // Credit 6 h of consulting not done: 540 € + 108 € VAT = 648 €. 2 592 − 648 − 1 920 = 24 € left to pay.
+      const note = (
+        await call("POST", `/companies/${a.companyId}/invoices/${invoice.id}/credit-notes`, a, {
+          lines: [
+            { description: "Consulting not done", quantity: "6", unitPriceMinor: 9_000, vatRateBp: 2000 },
+          ],
+        })
+      ).json();
+      await call("POST", `/companies/${a.companyId}/invoices/${note.id}/issue`, a);
+      const after = (await call("GET", `/companies/${a.companyId}/invoices/${invoice.id}`, a)).json();
+      expect(after).toMatchObject({ creditedMinor: 64_800, amountPaidMinor: 192_000, amountDueMinor: 2_400 });
+      expect(after.status).toBe("partially_paid");
+      const last = await pay(a, invoice.id, { amountMinor: 2_400 });
+      expect(last.json()).toMatchObject({ status: "paid", amountDueMinor: 0 });
+    });
+
+    it("never records or removes payments on another company's invoice", async () => {
+      const a = await account();
+      const b = await account();
+      const invoice = await issued(a);
+      expect((await pay(b, invoice.id, { amountMinor: 100 })).statusCode).toBe(404);
+      const paid = (await pay(a, invoice.id, { amountMinor: 100 })).json();
+      expect(
+        (
+          await call(
+            "DELETE",
+            `/companies/${b.companyId}/invoices/${invoice.id}/payments/${paid.payments[0].id}`,
+            b,
+          )
+        ).statusCode,
+      ).toBe(404);
+    });
+  });
+
+  describe("drafts edited in two places", () => {
+    it("refuses a save based on an older version, when the browser says which one it saw", async () => {
+      const a = await account();
+      const d = await draft(a);
+      const put = (ifMatch: string, description: string) =>
+        app.inject({
+          method: "PUT",
+          url: `/api/v1/companies/${a.companyId}/invoices/${d.id}`,
+          remoteAddress: `192.168.7.${testNumber}`,
+          headers: { origin: ORIGIN, cookie: a.cookie, "if-match": ifMatch },
+          payload: { clientId: a.clientId, lines: [{ ...LINES[0], description }] },
+        });
+      expect(d.version).toBe(1);
+      const first = await put(`"${d.version}"`, "Tab one");
+      expect(first.statusCode, first.body).toBe(200);
+      expect(first.json().version).toBe(2);
+      // The second tab still has the version it opened: refused, and tab one's work is kept.
+      const second = await put(`"${d.version}"`, "Tab two");
+      expect(second.statusCode).toBe(409);
+      const now = (await call("GET", `/companies/${a.companyId}/invoices/${d.id}`, a)).json();
+      expect(now.lines[0].description).toBe("Tab one");
+      expect((await put(`"${first.json().version}"`, "Tab one, again")).statusCode).toBe(200);
+    });
+
+    it("keeps the service date on the draft and freezes it at issue", async () => {
+      const a = await account();
+      const res = await call("POST", `/companies/${a.companyId}/invoices`, a, {
+        clientId: a.clientId,
+        serviceDate: "2026-11-30",
+        lines: LINES,
+      });
+      expect(res.json().serviceDate).toBe("2026-11-30");
+      const issuedDoc = (
+        await call("POST", `/companies/${a.companyId}/invoices/${res.json().id}/issue`, a)
+      ).json();
+      expect(issuedDoc.serviceDate).toBe("2026-11-30");
+      expect(
+        (
+          await call("POST", `/companies/${a.companyId}/invoices`, a, {
+            clientId: a.clientId,
+            serviceDate: "30/11/2026",
+            lines: LINES,
+          })
+        ).statusCode,
+      ).toBe(400);
+    });
+  });
+
   describe("company profile", () => {
     it("refuses identifiers the rules don't know", async () => {
       const a = await account();
