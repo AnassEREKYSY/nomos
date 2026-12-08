@@ -26,11 +26,6 @@ const FEATURES: Record<string, Feature> = {
     heading: "Everything your accountant needs, in one file",
     text: "Export invoices, payments and VAT as CSV or Excel at the end of each month.",
   },
-  reminders: {
-    title: "Payment reminders",
-    heading: "Reminders that go out on their own",
-    text: "Polite emails before and after the due date, so you never have to chase.",
-  },
   clients: {
     title: "Clients",
     heading: "Your clients, in one place",

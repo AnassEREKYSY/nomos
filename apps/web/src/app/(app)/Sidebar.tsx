@@ -11,9 +11,10 @@ const MAIN = [
   {
     group: "Get paid",
     items: [
+      { href: "/home", label: "Home" },
       { href: "/invoices", label: "Client invoices" },
       { href: "/quotes", label: "Quotes" },
-      { href: "/soon/reminders", label: "Payment reminders" },
+      { href: "/settings/reminders", label: "Payment reminders" },
     ],
   },
   {
