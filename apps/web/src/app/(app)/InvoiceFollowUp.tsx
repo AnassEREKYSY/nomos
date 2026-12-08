@@ -130,7 +130,9 @@ export function InvoiceFollowUp({
         );
       } else {
         setReverseError(
-          caught instanceof ApiError ? caught.message : "Couldn't reverse the payment. Check your connection.",
+          caught instanceof ApiError
+            ? caught.message
+            : "Couldn't reverse the payment. Check your connection.",
         );
       }
     } finally {
