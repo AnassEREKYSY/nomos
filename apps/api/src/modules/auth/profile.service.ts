@@ -66,15 +66,25 @@ export class ProfileService {
     const link = await this.auth.recordLink(user.id, "change_email", DAY_MS, undefined, input.email);
     if (!link) return;
     await this.auth.deliverLink(link, (url) => emailChangeConfirmation(url));
-    void this.mailer
-      .send({
-        to: user.email,
-        fromName: "Nomos",
-        replyTo: null,
-        attachments: [],
-        ...emailChangeNotice(user.fullName, input.email, `${this.auth.webOrigin}/settings/profile`),
-      })
-      .catch((error: unknown) => this.auth.backgroundFailed("change_email", error));
+    // The current address gets a way back that works before and after the change: "This wasn't me".
+    void this.auth
+      .recordLink(user.id, "revert_email", 7 * DAY_MS)
+      .then(
+        (revert) =>
+          revert &&
+          this.auth.deliverLink(revert, (url) => emailChangeNotice(user.fullName, input.email, url)),
+      )
+      .catch((error: unknown) => this.auth.backgroundFailed("revert_email", error));
+  }
+
+  /** "This wasn't me": the old address back, a new password, everyone signed out, every pending link cancelled. */
+  async secureAccount(token: string, newPassword: string): Promise<void> {
+    const result = await this.repository.revertEmail(
+      hashSessionToken(token),
+      await hashPassword(newPassword),
+    );
+    if (result === null) throw new BadRequestException("This link has expired or was already used");
+    if (result === "taken") throw new ConflictException("Another account uses that address now");
   }
 
   async confirmEmailChange(token: string): Promise<void> {
@@ -88,6 +98,8 @@ export class ProfileService {
     await this.checkPassword(user, input.currentPassword);
     await this.repository.updatePassword(user.id, await hashPassword(input.newPassword));
     await this.repository.revokeOtherSessions(user.id, hashSessionToken(sessionToken));
+    // A pending email change or reset someone else holds must die with the old password.
+    await this.repository.cancelAccountLinks(user.id);
     if (this.mailer.ready) {
       void this.auth
         .recordLink(user.id, "reset", HOUR_MS)
@@ -113,6 +125,7 @@ export class ProfileService {
     if (!userId) throw new BadRequestException("This link has expired or was already used");
     await this.repository.updatePassword(userId, await hashPassword(newPassword));
     await this.repository.revokeOtherSessions(userId, "");
+    await this.repository.cancelAccountLinks(userId);
     await this.repository.markEmailVerified(userId);
   }
 
@@ -139,18 +152,19 @@ export class ProfileService {
 
   async signOutOthers(user: SessionUser, sessionToken: string): Promise<void> {
     await this.repository.revokeOtherSessions(user.id, hashSessionToken(sessionToken));
+    await this.repository.cancelAccountLinks(user.id);
   }
 
   private async sendReset(email: string): Promise<void> {
     const facts = await this.repository.findLoginFacts(email);
     if (!facts) return;
-    const sent = await this.repository.emailTokensSince(
-      facts.userId,
-      "reset",
-      new Date(Date.now() - HOUR_MS),
-    );
-    if (sent >= RESETS_PER_HOUR) return;
-    const link = await this.auth.recordLink(facts.userId, "reset", HOUR_MS);
+    // Counted and recorded under the per-user lock, on its connection: quick repeats can't pass the limit.
+    const link = await this.repository.withUserLock(facts.userId, async (tx) => {
+      const since = new Date(Date.now() - HOUR_MS);
+      if ((await this.repository.emailTokensSince(facts.userId, "reset", since, tx)) >= RESETS_PER_HOUR)
+        return null;
+      return this.auth.recordLink(facts.userId, "reset", HOUR_MS, tx);
+    });
     if (link) await this.auth.deliverLink(link, (url) => passwordResetEmail(link.fullName, url));
   }
 

@@ -73,18 +73,18 @@ export function emailChangeConfirmation(url: string): AccountEmail {
   };
 }
 
-/** To the current address, when a change to another one is asked for. */
+/** To the current address, when a change to another one is asked for. The link works before and after. */
 export function emailChangeNotice(fullName: string, newEmail: string, url: string): AccountEmail {
   return {
     subject: "Your Nomos email is about to change",
     ...render(
       `Hello ${fullName},`,
       [
-        `Someone signed in to your account asked to move it to ${newEmail}.`,
-        "Nothing changes until that address confirms. If it wasn't you, change your password now: it signs everyone else out.",
+        `Someone signed in to your account asked to move it to ${newEmail}. It changes once that address confirms.`,
+        "If it wasn't you, use the link below: it keeps (or brings back) this address, sets a new password and signs everyone out.",
       ],
-      { label: "Change my password", url },
-      "You get this email because it is your account's current address.",
+      { label: "This wasn't me", url },
+      "The link works once, for 7 days. You get this email because it is your account's current address.",
     ),
   };
 }

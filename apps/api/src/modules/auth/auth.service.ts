@@ -29,7 +29,7 @@ const UNLOCK_TTL_MS = 60 * 60 * 1000;
 export const VERIFY_EMAILS_PER_HOUR = 3;
 const BAD_LINK = "This link has expired or was already used";
 
-export type LinkPurpose = "verify" | "unlock" | "change_email" | "reset";
+export type LinkPurpose = "verify" | "unlock" | "change_email" | "reset" | "revert_email";
 
 /** The page each kind of link opens. */
 const LINK_PAGE: Record<LinkPurpose, string> = {
@@ -37,6 +37,7 @@ const LINK_PAGE: Record<LinkPurpose, string> = {
   unlock: "unlock",
   change_email: "change-email",
   reset: "reset-password",
+  revert_email: "secure-account",
 };
 
 export interface PendingLink {

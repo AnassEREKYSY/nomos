@@ -12,6 +12,7 @@ const PUBLIC_PATHS = new Set([
   "/change-email",
   "/forgot-password",
   "/reset-password",
+  "/secure-account",
 ]);
 
 /** Read at runtime, so one built image works in every environment. */

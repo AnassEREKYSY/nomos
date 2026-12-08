@@ -92,6 +92,16 @@ export class AccountController {
     await this.profile.resetPassword(body.token, body.newPassword);
   }
 
+  /** "This wasn't me", from the notice sent to the old address. Works without a session. */
+  @Post("secure-account")
+  @HttpCode(204)
+  @RouteConfig(ACCOUNT_LIMIT)
+  async secureAccount(
+    @Body(new ZodValidationPipe(resetPasswordSchema)) body: ResetPasswordInput,
+  ): Promise<void> {
+    await this.profile.secureAccount(body.token, body.newPassword);
+  }
+
   @Get("sessions")
   @UseGuards(SessionGuard)
   sessions(@Req() request: AuthenticatedRequest): Promise<SessionInfo[]> {

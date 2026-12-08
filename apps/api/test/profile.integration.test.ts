@@ -226,6 +226,83 @@ describe.skipIf(!ownerUrl)("profile (integration)", () => {
       expect((await call("POST", "/auth/change-email", undefined, { token })).statusCode).toBe(400);
     });
 
+    it("a password change cancels a pending move: the link someone else holds stops working", async () => {
+      const { email, cookie } = await signUp("victim");
+      const attacker = cookieOf(await signIn(email, PASSWORD));
+      const theirs = `attacker-${Date.now()}@profile.fr`;
+      expect(
+        (await call("POST", "/auth/me/email", attacker, { email: theirs, currentPassword: PASSWORD }))
+          .statusCode,
+      ).toBe(202);
+      const token = await linkFor(theirs, "change-email");
+
+      // The owner follows the warning and changes the password from their own browser.
+      expect(
+        (
+          await call("POST", "/auth/me/password", cookie, {
+            currentPassword: PASSWORD,
+            newPassword: NEW_PASSWORD,
+          })
+        ).statusCode,
+      ).toBe(204);
+      expect((await call("POST", "/auth/change-email", undefined, { token })).statusCode).toBe(400);
+      expect((await call("GET", "/auth/me", cookie)).json().user.email).toBe(email);
+    });
+
+    it("signing out everywhere else cancels a pending move too", async () => {
+      const { email, cookie } = await signUp("signout");
+      const other = cookieOf(await signIn(email, PASSWORD));
+      const theirs = `elsewhere-${Date.now()}@profile.fr`;
+      await call("POST", "/auth/me/email", other, { email: theirs, currentPassword: PASSWORD });
+      const token = await linkFor(theirs, "change-email");
+      expect((await call("POST", "/auth/sessions/sign-out-others", cookie)).statusCode).toBe(204);
+      expect((await call("POST", "/auth/change-email", undefined, { token })).statusCode).toBe(400);
+    });
+
+    it('"This wasn\'t me" stops a pending move: same address, new password, everyone signed out', async () => {
+      const { email, cookie } = await signUp("stop");
+      const theirs = `stop-${Date.now()}@profile.fr`;
+      await call("POST", "/auth/me/email", cookie, { email: theirs, currentPassword: PASSWORD });
+      const change = await linkFor(theirs, "change-email");
+      const revert = await linkFor(email, "secure-account");
+      expect(
+        mailer.sent.find((e) => e.to === email && e.subject.includes("about to change"))?.text,
+      ).toContain("This wasn't me");
+
+      expect(
+        (await call("POST", "/auth/secure-account", undefined, { token: revert, newPassword: NEW_PASSWORD }))
+          .statusCode,
+      ).toBe(204);
+      expect((await call("POST", "/auth/change-email", undefined, { token: change })).statusCode).toBe(400);
+      expect((await call("GET", "/auth/me", cookie)).statusCode).toBe(401);
+      expect((await signIn(email, NEW_PASSWORD, 8)).statusCode).toBe(200);
+      expect((await signIn(email, PASSWORD, 9)).statusCode).toBe(401);
+      expect(
+        (await call("POST", "/auth/secure-account", undefined, { token: revert, newPassword: NEW_PASSWORD }))
+          .statusCode,
+      ).toBe(400);
+    });
+
+    it('"This wasn\'t me" brings the old address back after a move went through', async () => {
+      const { email, cookie } = await signUp("undo");
+      const theirs = `undo-${Date.now()}@profile.fr`;
+      await call("POST", "/auth/me/email", cookie, { email: theirs, currentPassword: PASSWORD });
+      const change = await linkFor(theirs, "change-email");
+      const revert = await linkFor(email, "secure-account");
+      expect((await call("POST", "/auth/change-email", undefined, { token: change })).statusCode).toBe(204);
+      expect((await call("GET", "/auth/me", cookie)).json().user.email).toBe(theirs);
+
+      expect(
+        (await call("POST", "/auth/secure-account", undefined, { token: revert, newPassword: NEW_PASSWORD }))
+          .statusCode,
+      ).toBe(204);
+      expect((await call("GET", "/auth/me", cookie)).statusCode).toBe(401);
+      const back = await signIn(email, NEW_PASSWORD, 10);
+      expect(back.statusCode).toBe(200);
+      expect(back.json().user).toMatchObject({ email, emailVerified: true });
+      expect((await signIn(theirs, NEW_PASSWORD, 11)).statusCode).toBe(401);
+    });
+
     it("refuses an address another account has, even if it took it after the link was sent", async () => {
       const first = await signUp("taker");
       const { cookie } = await signUp("mover");

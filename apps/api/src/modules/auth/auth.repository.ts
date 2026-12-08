@@ -1,6 +1,6 @@
 import { Inject, Injectable } from "@nestjs/common";
 import { type SessionUser } from "@nomos/shared";
-import { and, desc, eq, gt, gte, isNull, lt, ne, sql } from "drizzle-orm";
+import { and, desc, eq, gt, gte, inArray, isNull, lt, ne, sql } from "drizzle-orm";
 import { pgCode } from "../../common/safe-error.js";
 import { type Database, type DatabaseHandle, type Transaction } from "../../database/client.js";
 import { DATABASE } from "../../database/database.module.js";
@@ -139,7 +139,7 @@ export class AuthRepository {
   async createEmailToken(
     token: {
       userId: string;
-      purpose: "verify" | "unlock" | "change_email" | "reset";
+      purpose: "verify" | "unlock" | "change_email" | "reset" | "revert_email";
       email: string;
       tokenHash: string;
       expiresAt: Date;
@@ -151,7 +151,7 @@ export class AuthRepository {
 
   async emailTokensSince(
     userId: string,
-    purpose: "verify" | "unlock" | "change_email" | "reset",
+    purpose: "verify" | "unlock" | "change_email" | "reset" | "revert_email",
     since: Date,
     db: Database | Transaction = this.db,
   ): Promise<number> {
@@ -215,6 +215,66 @@ export class AuthRepository {
           .set({ email: token.email, emailVerifiedAt: sql`now()` })
           .where(eq(users.id, token.userId));
         return token;
+      });
+    } catch (error) {
+      if (pgCode(error) === "23505") return "taken";
+      throw error;
+    }
+  }
+
+  /**
+   * Cancels every link that could still move the account or set its password: after a password change, a reset
+   * or "sign out everywhere else", a link someone else already holds must stop working.
+   */
+  async cancelAccountLinks(userId: string, db: Database | Transaction = this.db): Promise<void> {
+    await db
+      .update(emailTokens)
+      .set({ usedAt: new Date() })
+      .where(
+        and(
+          eq(emailTokens.userId, userId),
+          isNull(emailTokens.usedAt),
+          inArray(emailTokens.purpose, ["change_email", "reset", "revert_email"]),
+        ),
+      );
+  }
+
+  /**
+   * "This wasn't me": puts back the address the link was sent to, sets the new password, signs out every session
+   * and cancels every other pending link, in one transaction. "taken" when another account has the address now.
+   */
+  async revertEmail(tokenHash: string, passwordHash: string): Promise<string | "taken" | null> {
+    try {
+      return await this.db.transaction(async (tx) => {
+        const [token] = await tx
+          .update(emailTokens)
+          .set({ usedAt: new Date() })
+          .where(
+            and(
+              eq(emailTokens.tokenHash, tokenHash),
+              eq(emailTokens.purpose, "revert_email"),
+              isNull(emailTokens.usedAt),
+              gt(emailTokens.expiresAt, sql`now()`),
+            ),
+          )
+          .returning({ userId: emailTokens.userId, email: emailTokens.email });
+        if (!token) return null;
+        await tx
+          .update(users)
+          .set({
+            email: token.email,
+            emailVerifiedAt: sql`now()`,
+            passwordHash,
+            failedLoginCount: 0,
+            lockedUntil: null,
+          })
+          .where(eq(users.id, token.userId));
+        await tx
+          .update(sessions)
+          .set({ revokedAt: new Date() })
+          .where(and(eq(sessions.userId, token.userId), isNull(sessions.revokedAt)));
+        await this.cancelAccountLinks(token.userId, tx);
+        return token.userId;
       });
     } catch (error) {
       if (pgCode(error) === "23505") return "taken";

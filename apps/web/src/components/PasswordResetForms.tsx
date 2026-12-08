@@ -62,8 +62,29 @@ export function ForgotPasswordForm() {
   );
 }
 
-/** Opened from the reset link. The token is after "#", so no server ever logged it. */
-export function ResetPasswordForm() {
+const COPY = {
+  reset: {
+    path: "/auth/reset-password",
+    title: "Set a new password",
+    lead: "At least 12 characters. Every browser where you are signed in will be signed out.",
+    button: "Set my new password",
+    doneTitle: "Your password is changed",
+    doneLead: "Every browser was signed out. Sign in with your new password.",
+  },
+  secure: {
+    path: "/auth/secure-account",
+    title: "Secure your account",
+    lead: "Your email address stays, or comes back if it was already changed. Choose a new password: every browser, including the one that asked for the change, will be signed out.",
+    button: "Secure my account",
+    doneTitle: "Your account is yours again",
+    doneLead:
+      "Your email is back, your password is new, and every browser was signed out. Sign in with your new password.",
+  },
+} as const;
+
+/** Opened from the reset link, or from "This wasn't me". The token is after "#", so no server ever logged it. */
+export function ResetPasswordForm({ kind = "reset" }: { kind?: keyof typeof COPY }) {
+  const copy = COPY[kind];
   const [token, setToken] = useState<string | null>(null);
   const [state, setState] = useState<"idle" | "saving" | "done">("idle");
   const [error, setError] = useState<string | null>(null);
@@ -89,7 +110,7 @@ export function ResetPasswordForm() {
     setState("saving");
     setError(null);
     try {
-      await api("/auth/reset-password", { method: "POST", body: { token, newPassword } });
+      await api(copy.path, { method: "POST", body: { token, newPassword } });
       setState("done");
     } catch (caught) {
       setError(
@@ -105,8 +126,8 @@ export function ResetPasswordForm() {
     return (
       <div className={styles.form}>
         <div className={styles.heading}>
-          <h1 className={styles.title}>Your password is changed</h1>
-          <p className={styles.lead}>Every browser was signed out. Sign in with your new password.</p>
+          <h1 className={styles.title}>{copy.doneTitle}</h1>
+          <p className={styles.lead}>{copy.doneLead}</p>
         </div>
         <Link href="/sign-in">Sign in →</Link>
       </div>
@@ -116,10 +137,8 @@ export function ResetPasswordForm() {
   return (
     <form className={styles.form} onSubmit={submit} noValidate>
       <div className={styles.heading}>
-        <h1 className={styles.title}>Set a new password</h1>
-        <p className={styles.lead}>
-          At least 12 characters. Every browser where you are signed in will be signed out.
-        </p>
+        <h1 className={styles.title}>{copy.title}</h1>
+        <p className={styles.lead}>{copy.lead}</p>
       </div>
       {token === null ? null : token ? (
         <>
@@ -140,7 +159,7 @@ export function ResetPasswordForm() {
             required
           />
           <Button type="submit" full disabled={state === "saving"}>
-            {state === "saving" ? "Saving…" : "Set my new password"}
+            {state === "saving" ? "Saving…" : copy.button}
           </Button>
         </>
       ) : (

@@ -76,3 +76,17 @@ test("offers Forgot password? on the sign-in page, and says when email isn't set
   // CI has no email provider, on purpose.
   await expect(page.getByRole("alert").filter({ hasText: "can't send email yet" })).toBeVisible();
 });
+
+test('the "This wasn\'t me" page needs the link, and says so when the link is spent', async ({ page }) => {
+  const noErrors = failOnConsoleErrors(page);
+  await page.goto("/secure-account");
+  await expect(page.getByRole("heading", { name: "Secure your account" })).toBeVisible();
+  await expect(page.getByRole("alert").filter({ hasText: "needs the link from the email" })).toBeVisible();
+
+  await page.goto(`/secure-account#token=${"A".repeat(43)}`);
+  await page.getByLabel("New password", { exact: true }).fill(NEW_PASSWORD);
+  await page.getByLabel("New password again").fill(NEW_PASSWORD);
+  await page.getByRole("button", { name: "Secure my account" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "Ask for a new link" })).toBeVisible();
+  noErrors();
+});
