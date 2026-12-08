@@ -85,6 +85,13 @@
       "when": 1796744640980,
       "tag": "0011_email_tokens",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1796748443931,
+      "tag": "0012_email_change",
+      "breakpoints": true
     }
   ]
 }
