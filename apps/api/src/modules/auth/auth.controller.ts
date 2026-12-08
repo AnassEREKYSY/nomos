@@ -55,7 +55,13 @@ export class AuthController {
     @Res({ passthrough: true }) reply: FastifyReply,
   ): Promise<void> {
     await this.auth.signOut(request.sessionToken);
-    reply.clearCookie(SESSION_COOKIE, { path: "/" });
+    // Same attributes as when set: a __Host- cookie is only replaced by a Secure one.
+    reply.clearCookie(SESSION_COOKIE, {
+      httpOnly: true,
+      secure: this.env.NODE_ENV === "production",
+      sameSite: "lax",
+      path: "/",
+    });
   }
 
   @Get("me")
