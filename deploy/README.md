@@ -83,6 +83,7 @@ Without email, Nomos works but sends nothing: no verification links, no unlock l
    nano ~/nomos/.env
    # SMTP_URL=smtp://LOGIN:SMTP_KEY@smtp-relay.brevo.com:587
    # MAIL_FROM=factures@anasserekysy.com
+   # OPS_ALERT_EMAIL=you@example.com   (the worker emails you when Redis passes 80 % of its memory limit)
    ```
 
 3. Restart the API and the worker so they read it:

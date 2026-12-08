@@ -65,6 +65,8 @@ const envSchema = z
     SMTP_URL: z.preprocess(emptyToUndefined, z.url().optional()),
     /** The sender address, on a domain the provider has verified. Shown as "Company via Nomos". */
     MAIL_FROM: z.preprocess(emptyToUndefined, z.email("must be an email address").optional()),
+    /** Where operational alerts go (Redis close to full). Optional: without it they are only logged. */
+    OPS_ALERT_EMAIL: z.preprocess(emptyToUndefined, z.email("must be an email address").optional()),
     /** When the worker looks for invoices to chase (cron, UTC). Default: five past every hour. */
     REMINDER_SCAN_CRON: z.string().default("5 * * * *"),
   })

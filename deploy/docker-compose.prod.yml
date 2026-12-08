@@ -22,6 +22,8 @@ x-api-env: &api-env
   # Empty means no email is sent, and the app says so.
   SMTP_URL: ${SMTP_URL:-}
   MAIL_FROM: ${MAIL_FROM:-}
+  # Where the worker emails operational alerts (Redis close to full). Optional: without it they are only logged.
+  OPS_ALERT_EMAIL: ${OPS_ALERT_EMAIL:-}
 
 # No privilege escalation and no Linux capabilities for Nomos's own processes: they listen above port 1024 as the
 # unprivileged `node` user and need neither.

@@ -54,11 +54,19 @@ async function bootstrap(): Promise<void> {
     },
     { connection, concurrency: 1 },
   );
+  // Every 10 minutes: how full Redis is. A plain timer, not a BullMQ job: a full Redis refuses the writes BullMQ
+  // needs to run its schedule, which is exactly when this check must still run.
+  const memoryCheck = setInterval(() => {
+    maintenance
+      .checkRedisMemory(connection)
+      .catch((error: unknown) => Logger.error(`Redis memory check failed: ${String(error)}`, "Worker"));
+  }, 10 * 60_000);
   worker.on("failed", (job, error) => Logger.error(`Job ${job?.id} failed: ${error.message}`, "Worker"));
   Logger.log(`Worker started, reminder scan on "${env.REMINDER_SCAN_CRON}" (UTC)`, "Worker");
 
   const stop = async (signal: string) => {
     Logger.log(`${signal}: finishing the current job, then stopping`, "Worker");
+    clearInterval(memoryCheck);
     await worker.close();
     await queue.close();
     await connection.quit();
