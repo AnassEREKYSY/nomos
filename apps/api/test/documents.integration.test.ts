@@ -676,6 +676,11 @@ describe.skipIf(!ownerUrl)("quotes, invoices and credit notes (integration)", ()
       expect(res.json().issues.map((i: { field: string }) => i.field)).toEqual(["client.siren"]);
       const belgian = await client({ kind: "business", name: "Bruxelles SA", addressCountryCode: "BE" });
       expect((await issue({ ...a, clientId: belgian })).statusCode).toBe(200);
+      const association = await client({ kind: "business", name: "Association du quartier", noSiren: true });
+      expect((await call("GET", `/companies/${a.companyId}/clients/${association}`, a)).json().noSiren).toBe(
+        true,
+      );
+      expect((await issue({ ...a, clientId: association })).statusCode).toBe(200);
       const person = await client({ kind: "individual", name: "Jeanne Martin" });
       expect((await issue({ ...a, clientId: person })).statusCode).toBe(200);
     });

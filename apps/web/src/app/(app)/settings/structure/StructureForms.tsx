@@ -67,7 +67,7 @@ export function StructureForms({ companyId, initial, canEdit, isOwner, suggested
           </dl>
         </section>
 
-        {s.vatCharged ? (
+        {s.vatCharged && s.activity !== "sales" ? (
           <div className={profile.section}>
             <VatOnDebitsForm base={base} enabled={s.vatOnDebits} canEdit={canEdit} />
           </div>
@@ -462,9 +462,9 @@ function VatOnDebitsForm({ base, enabled, canEdit }: { base: string; enabled: bo
       <label className={styles.check}>
         <input type="checkbox" checked={enabled} onChange={(event) => toggle(event.target.checked)} />
         <span>
-          I opted to pay VAT when I invoice (“option pour les débits”), not when I’m paid. Your invoices then
-          say so, as the law asks. Leave it unticked if you don’t know: services pay VAT on payment by
-          default.
+          I opted to pay VAT on my services when I invoice (“option pour les débits”), not when I’m paid. Your
+          invoices then say so, as the law asks. Leave it unticked if you don’t know: services pay VAT on
+          payment by default.
         </span>
       </label>
       {error ? <Alert>{error}</Alert> : null}

@@ -196,7 +196,8 @@ export function DocumentEditor({
                 paymentTermDays: term,
                 serviceDate: serviceDate || null,
                 operationCategory: category || null,
-                deliveryAddress: delivery,
+                // Only goods are delivered: a services invoice carries no delivery address.
+                deliveryAddress: category === "services" ? null : delivery,
               }),
       },
     };
@@ -550,7 +551,7 @@ export function DocumentEditor({
             </section>
           )}
 
-          {isQuote || isCredit ? null : (
+          {isQuote || isCredit || (category !== "goods" && category !== "mixed") ? null : (
             <section className={styles.section}>
               <label className={styles.check}>
                 <input
@@ -802,7 +803,7 @@ export function DocumentEditor({
                 ]
               : []
           }
-          deliveryAddress={isQuote || isCredit ? null : delivery}
+          deliveryAddress={isQuote || isCredit || category === "services" ? null : delivery}
           acceptance={isQuote ? rules.documents.quoteAcceptance : null}
           notes={notes || null}
           terms={isQuote ? terms || null : null}

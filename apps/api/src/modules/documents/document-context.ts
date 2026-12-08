@@ -110,6 +110,8 @@ export function assertIssuable(
     // A national register number (SIREN…) is only asked of a client established in the company's country.
     if (!("legalName" in row) && row.addressCountryCode && row.addressCountryCode !== company.countryCode)
       return true;
+    // A French business the user marked as having no SIREN (some associations) goes out without one.
+    if (field === "siren" && row.identifiers.noSiren) return true;
     return Boolean(row.identifiers[field]);
   };
   const issues = [
