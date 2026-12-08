@@ -9,6 +9,7 @@ import { api, ApiError } from "@/lib/api";
 import { documentTitle, formatDay, statusOf } from "@/lib/documents";
 import { formatMoney } from "@/lib/format";
 import { DocumentPaper } from "./DocumentPaper";
+import { InvoiceFollowUp } from "./InvoiceFollowUp";
 import styles from "./Documents.module.css";
 
 type Resource = "invoices" | "quotes";
@@ -20,15 +21,19 @@ type Resource = "invoices" | "quotes";
 export function DocumentView({
   resource,
   companyId,
+  timeZone,
   today,
-  doc,
+  doc: initial,
 }: {
   resource: Resource;
   companyId: string;
+  timeZone: string;
   today: string;
   doc: Invoice | Quote;
 }) {
   const router = useRouter();
+  // Payments and reversals update the invoice in place; everything else reloads the page.
+  const [doc, setDoc] = useState(initial);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const isQuote = resource === "quotes";
@@ -95,6 +100,10 @@ export function DocumentView({
             <Fact label="Credited" value={money(invoice.creditedMinor)} />
           ) : null}
         </section>
+
+        {invoice && invoice.kind !== "credit_note" ? (
+          <InvoiceFollowUp companyId={companyId} timeZone={timeZone} invoice={invoice} onChange={setDoc} />
+        ) : null}
 
         <section className={styles.section}>
           <h2 className={styles.sectionTitle}>Next steps</h2>
@@ -191,6 +200,7 @@ export function DocumentView({
           number={doc.number}
           issueDate={doc.issueDate}
           untilDate={quote ? quote.validUntil : (invoice?.dueDate ?? null)}
+          serviceDate={invoice?.serviceDate ?? null}
           creditedNumber={invoice?.creditedInvoiceNumber ?? null}
           company={doc.company}
           client={doc.client}

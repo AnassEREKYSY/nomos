@@ -1,0 +1,217 @@
+.kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.kpi {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.kpiLabel {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.kpiValue {
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+.kpiNote {
+  font-size: 12px;
+  color: var(--subtle);
+}
+
+.kpi[data-tone="danger"] .kpiValue {
+  color: var(--danger-ink);
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+  gap: 14px;
+}
+
+.card {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.cardTitle {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.cardSub {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+/* Cash in, month by month: plain bars, the current month highlighted. */
+.bars {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  align-items: end;
+  gap: 6px;
+  height: 160px;
+}
+
+.bar {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  height: 100%;
+  min-width: 0;
+}
+
+.bar svg {
+  display: block;
+  max-width: 28px;
+}
+
+.barFill {
+  fill: var(--accent);
+  opacity: 0.32;
+}
+
+.bar[data-current="true"] .barFill {
+  opacity: 1;
+}
+
+.barLabel {
+  font-size: 11px;
+  color: var(--subtle);
+}
+
+.gauges {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.gauge {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.gaugeHead {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 14px;
+}
+
+.gaugeName {
+  font-weight: 500;
+}
+
+.gaugeNumbers {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.track {
+  display: block;
+  border-radius: 999px;
+  background: var(--canvas);
+}
+
+.fill {
+  fill: var(--success);
+}
+
+.gauge[data-state="warn"] .fill {
+  fill: var(--warning);
+}
+
+.gauge[data-state="over"] .fill {
+  fill: var(--danger);
+}
+
+.gaugeNote {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.overdue {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.overdue li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+
+.overdue li:first-child {
+  border-top: 0;
+}
+
+.overdueWho {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.overdueNumber {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.overdueMeta {
+  font-size: 13px;
+  color: var(--danger-ink);
+}
+
+.overdueAmount {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.calm {
+  font-size: 14px;
+  color: var(--muted);
+}
+
+@media (max-width: 1100px) {
+  .kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 520px) {
+  .kpiValue {
+    font-size: 22px;
+  }
+}

@@ -144,6 +144,12 @@ Security is layered so that one mistake does not expose data.
 - **The email**: in the language of the company's country, from `MAIL_FROM` with the company's name ("Studio via Nomos"), replies going to the company's email, the invoice PDF attached; firmer tones quote the late-payment terms the invoice printed. The subject counts what the client actually received ("Deuxième rappel" only if one went out before).
 - **By hand**: "send a reminder now" from the invoice, at most once a day per invoice.
 
+## Home dashboard
+
+- `GET /companies/:id/overview` computes, in SQL inside the company's tenant context and for its calendar year in its time zone: payments received (month by month, reversals deducted), invoiced before VAT (credit notes deducted), what is still owed on issued invoices (total minus issued credit notes minus payments, as everywhere else), and what is overdue, most late first.
+- **Ceilings**: the yearly thresholds the company's rules define (micro-enterprise ceilings, VAT franchise) are measured against the payments received this year. The screen calls it an estimate to watch, not a tax statement.
+- Charts and gauges are SVG, drawn on the server: no client script, and no inline styles, which the CSP forbids.
+
 ## Documents as PDF
 
 - **Source of truth**: a PDF is rendered from the document as the API returns it. An issued one prints its frozen parties, mentions and per-rate VAT (`vat_by_rate`, the legal amount), so a reprint is identical. Drafts carry a "BROUILLON" watermark and no number.

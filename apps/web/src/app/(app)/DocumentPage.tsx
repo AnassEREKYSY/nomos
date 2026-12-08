@@ -15,7 +15,16 @@ export async function DocumentPage({ resource, id }: { resource: "invoices" | "q
   if (doc === undefined) notFound();
   if (doc === null) redirect("/sign-in");
   if (doc.status !== "draft") {
-    return <DocumentView resource={resource} companyId={company.id} today={today} doc={doc} />;
+    return (
+      <DocumentView
+        key={`${doc.id}-${doc.status}`}
+        resource={resource}
+        companyId={company.id}
+        timeZone={company.timeZone}
+        today={today}
+        doc={doc}
+      />
+    );
   }
   const [rules, products] = await Promise.all([
     serverGet<ResolvedRules>(`/companies/${company.id}/rules`),

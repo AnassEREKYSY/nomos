@@ -814,6 +814,73 @@ describe.skipIf(!ownerUrl)("quotes, invoices and credit notes (integration)", ()
     });
   });
 
+  describe("overview", () => {
+    it("adds up cash in, invoiced, unpaid and overdue from the same rows as the documents", async () => {
+      const a = await account();
+      const empty = (await call("GET", `/companies/${a.companyId}/overview`, a)).json();
+      expect(empty).toMatchObject({ cashInMinor: 0, invoicedMinor: 0, unpaidMinor: 0, overdueCount: 0 });
+      expect(empty.cashInByMonth).toHaveLength(12);
+      // A SASU has no micro ceilings in its rules.
+      expect(empty.thresholds).toEqual([]);
+
+      const issue = async (term: number) => {
+        const d = await call("POST", `/companies/${a.companyId}/invoices`, a, {
+          clientId: a.clientId,
+          paymentTermDays: term,
+          lines: LINES,
+        });
+        return (await call("POST", `/companies/${a.companyId}/invoices/${d.json().id}/issue`, a)).json();
+      };
+      const first = await issue(30); // 2 592 €, due in 30 days
+      const second = await issue(30);
+      await call("POST", `/companies/${a.companyId}/invoices/${first.id}/payments`, a, {
+        amountMinor: 100_000,
+        paidOn: todayIn("Europe/Paris"),
+        method: "bank_transfer",
+      });
+      const note = (
+        await call("POST", `/companies/${a.companyId}/invoices/${second.id}/credit-notes`, a, {
+          lines: [{ description: "Discount", quantity: "1", unitPriceMinor: 10_000, vatRateBp: 2000 }],
+        })
+      ).json();
+      await call("POST", `/companies/${a.companyId}/invoices/${note.id}/issue`, a);
+
+      const overview = (await call("GET", `/companies/${a.companyId}/overview`, a)).json();
+      const month = Number(todayIn("Europe/Paris").slice(5, 7));
+      expect(overview).toMatchObject({
+        year: Number(todayIn("Europe/Paris").slice(0, 4)),
+        cashInMinor: 100_000,
+        // 2 × 2 160 € before VAT, less the 100 € credited.
+        invoicedMinor: 2 * 216_000 - 10_000,
+        // 2 592 − 1 000 paid, and 2 592 − 120 credited.
+        unpaidMinor: 159_200 + 247_200,
+        overdueCount: 0,
+      });
+      expect(overview.cashInByMonth[month - 1]).toBe(100_000);
+    });
+
+    it("shows a micro-entrepreneur its ceilings against what it was paid", async () => {
+      const a = await account("micro");
+      const overview = (await call("GET", `/companies/${a.companyId}/overview`, a)).json();
+      expect(overview.thresholds.map((t: { key: string }) => t.key)).toEqual(
+        expect.arrayContaining(["micro_ceiling_services", "vat_franchise_services"]),
+      );
+    });
+
+    it("never shows another company's numbers", async () => {
+      const a = await account();
+      const b = await account();
+      const d = await call("POST", `/companies/${a.companyId}/invoices`, a, {
+        clientId: a.clientId,
+        paymentTermDays: 0,
+        lines: LINES,
+      });
+      await call("POST", `/companies/${a.companyId}/invoices/${d.json().id}/issue`, a);
+      expect((await call("GET", `/companies/${a.companyId}/overview`, b)).statusCode).toBe(403);
+      expect((await call("GET", `/companies/${b.companyId}/overview`, b)).json().unpaidMinor).toBe(0);
+    });
+  });
+
   describe("drafts edited in two places", () => {
     it("refuses a save based on an older version, when the browser says which one it saw", async () => {
       const a = await account();
