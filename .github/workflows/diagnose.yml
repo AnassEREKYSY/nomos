@@ -1,0 +1,50 @@
+# One-off, read-only: what the deploy needs to know about the server. Runs on pushes to this branch only.
+# The repository is public, so it prints yes/no answers and versions, nothing about the other apps.
+name: Server check (read-only)
+on:
+  push:
+    branches: [ops/diagnose]
+permissions: {}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Connect
+        env:
+          KEY: ${{ secrets.VPS_SSH_KEY }}
+          HOST: ${{ secrets.VPS_HOST }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$KEY" > ~/.ssh/id && chmod 600 ~/.ssh/id
+          ssh-keyscan -T 10 "$HOST" 2>/dev/null > ~/.ssh/known_hosts
+          test -s ~/.ssh/known_hosts
+      - name: Check
+        env:
+          HOST: ${{ secrets.VPS_HOST }}
+          USER_: ${{ secrets.VPS_USER }}
+        run: |
+          ssh -i ~/.ssh/id -o BatchMode=yes "$USER_@$HOST" 'bash -s' <<'SCRIPT'
+          yn() { if "$@" >/dev/null 2>&1; then echo yes; else echo no; fi; }
+          port_used() { ss -ltnH "( sport = :$1 )" 2>/dev/null | grep -q . && echo used || echo free; }
+          echo "os: $(. /etc/os-release && echo "$PRETTY_NAME"), $(nproc) cpu, $(free -m | awk '/Mem:/{print $2" MB ram, "$7" MB available"}')"
+          echo "disk free on /: $(df -h / | awk 'NR==2{print $4}')"
+          echo "passwordless sudo: $(yn sudo -n true)"
+          echo "docker: $(docker --version 2>/dev/null || echo missing)"
+          echo "docker compose: $(docker compose version --short 2>/dev/null || echo missing)"
+          echo "docker without sudo: $(yn docker info)"
+          echo "nginx on the host: $(systemctl is-active nginx 2>/dev/null || echo missing) ($(nginx -v 2>&1 | head -1))"
+          echo "nginx config valid now: $(yn sudo -n nginx -t)"
+          echo "sites-enabled layout: $(yn test -d /etc/nginx/sites-enabled)"
+          echo "certbot: $(certbot --version 2>&1 | head -1 || echo missing)"
+          echo "certificate for nomos already: $(yn sudo -n test -d /etc/letsencrypt/live/nomos.anasserekysy.com)"
+          echo "certbot account registered: $(yn sudo -n sh -c 'ls /etc/letsencrypt/accounts/*/directory/* >/dev/null')"
+          for p in 80 443 3100 4100; do echo "port $p: $(port_used $p)"; done
+          clash=no
+          for n in $(docker network ls -q 2>/dev/null); do
+            docker network inspect -f '{{range .IPAM.Config}}{{.Subnet}} {{end}}' "$n" 2>/dev/null | grep -q '^172\.31\.250\.' && clash=yes
+          done
+          echo "subnet 172.31.250.0/24 already used: $clash"
+          echo "/opt writable without sudo: $(yn test -w /opt)"
+          echo "ufw: $(sudo -n ufw status 2>/dev/null | head -1 || echo unknown)"
+          SCRIPT
