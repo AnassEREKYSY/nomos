@@ -29,8 +29,19 @@ const UNLOCK_TTL_MS = 60 * 60 * 1000;
 export const VERIFY_EMAILS_PER_HOUR = 3;
 const BAD_LINK = "This link has expired or was already used";
 
-interface PendingLink {
-  purpose: "verify" | "unlock";
+export type LinkPurpose = "verify" | "unlock" | "change_email" | "reset" | "revert_email";
+
+/** The page each kind of link opens. */
+const LINK_PAGE: Record<LinkPurpose, string> = {
+  verify: "verify-email",
+  unlock: "unlock",
+  change_email: "change-email",
+  reset: "reset-password",
+  revert_email: "secure-account",
+};
+
+export interface PendingLink {
+  purpose: LinkPurpose;
   token: string;
   email: string;
   fullName: string;
@@ -56,6 +67,10 @@ export class AuthService {
     @Inject(ENV) private readonly env: Env,
     @Inject(MAILER) private readonly mailer: Mailer,
   ) {}
+
+  get webOrigin(): string {
+    return this.env.WEB_ORIGIN ?? "http://localhost:3000";
+  }
 
   /** Whether this server can send email at all: without it, verifying is impossible and the app says so. */
   get emailEnabled(): boolean {
@@ -123,12 +138,16 @@ export class AuthService {
     if (link) await this.deliverLink(link, (url) => unlockEmail(link.fullName, url, LOCK_MINUTES));
   }
 
-  /** Stores a new single-use token for the account's current address; the raw token only goes in the email. */
-  private async recordLink(
+  /**
+   * Stores a new single-use token; the raw token only goes in the email. It is for the account's current address,
+   * or for `toEmail` when confirming a new one.
+   */
+  async recordLink(
     userId: string,
-    purpose: "verify" | "unlock",
+    purpose: LinkPurpose,
     ttlMs: number,
     db?: Transaction,
+    toEmail?: string,
   ): Promise<PendingLink | null> {
     const contact = await this.repository.userContact(userId, db);
     if (!contact) return null;
@@ -137,25 +156,24 @@ export class AuthService {
       {
         userId,
         purpose,
-        email: contact.email,
+        email: toEmail ?? contact.email,
         tokenHash: hashSessionToken(token),
         expiresAt: new Date(Date.now() + ttlMs),
       },
       db,
     );
-    return { purpose, token, email: contact.email, fullName: contact.fullName };
+    return { purpose, token, email: toEmail ?? contact.email, fullName: contact.fullName };
   }
 
   /**
    * The token goes after "#": browsers never send that part to any server, so it stays out of every access log,
    * the shared reverse proxy's included. The page reads it and posts it.
    */
-  private async deliverLink(
+  async deliverLink(
     link: PendingLink,
     build: (url: string) => { subject: string; text: string; html: string },
   ): Promise<void> {
-    const path = link.purpose === "verify" ? "verify-email" : "unlock";
-    const email = build(`${this.env.WEB_ORIGIN ?? "http://localhost:3000"}/${path}#token=${link.token}`);
+    const email = build(`${this.webOrigin}/${LINK_PAGE[link.purpose]}#token=${link.token}`);
     try {
       await this.mailer.send({ to: link.email, fromName: "Nomos", replyTo: null, attachments: [], ...email });
     } catch (error) {
@@ -168,7 +186,7 @@ export class AuthService {
   }
 
   /** Background sends: delivery failures are logged in deliverLink, this logs what fails before it. */
-  private backgroundFailed(purpose: "verify" | "unlock", error: unknown): void {
+  backgroundFailed(purpose: LinkPurpose, error: unknown): void {
     if (!(error instanceof ServiceUnavailableException)) {
       this.logger.warn(`Could not prepare the ${purpose} email: ${safeErrorText(error)}`);
     }

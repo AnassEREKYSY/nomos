@@ -18,6 +18,16 @@ const COPY = {
     doneLead: "Nomos can now email your clients for you.",
     next: { href: "/home", label: "Go to Nomos" },
   },
+  change: {
+    path: "/auth/change-email",
+    title: "Use this email",
+    lead: "Confirm that this address is yours, and your Nomos account moves to it.",
+    action: "Use this email",
+    working: "Confirming…",
+    doneTitle: "Your email is changed",
+    doneLead: "Sign in with this address from now on.",
+    next: { href: "/home", label: "Go to Nomos" },
+  },
   unlock: {
     path: "/auth/unlock",
     title: "Unlock your account",

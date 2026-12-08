@@ -1,9 +1,13 @@
 import { Inject, Injectable } from "@nestjs/common";
 import { type SessionUser } from "@nomos/shared";
-import { and, eq, gt, gte, isNull, lt, sql } from "drizzle-orm";
+import { and, desc, eq, gt, gte, inArray, isNull, lt, ne, sql } from "drizzle-orm";
+import { pgCode } from "../../common/safe-error.js";
 import { type Database, type DatabaseHandle, type Transaction } from "../../database/client.js";
 import { DATABASE } from "../../database/database.module.js";
 import { emailTokens, sessions, users } from "../../database/schema/index.js";
+
+/** Characters of the session hash shown as its public id: enough to never collide in one user's sessions. */
+export const SESSION_ID_LENGTH = 16;
 
 export interface LoginFacts {
   userId: string;
@@ -31,6 +35,9 @@ export class AuthRepository {
 
   /** Returns null when the email is already taken (unique violation), without revealing it in timing. */
   async createUser(email: string, passwordHash: string, fullName: string): Promise<SessionUser | null> {
+    // An address held for a "This wasn't me" link counts as taken. No race: the hold is written while the owner
+    // still has the address, so it exists before the address could ever be free.
+    if (await this.addressReserved(email)) return null;
     const rows = await this.db
       .insert(users)
       .values({ email, passwordHash, fullName })
@@ -135,7 +142,7 @@ export class AuthRepository {
   async createEmailToken(
     token: {
       userId: string;
-      purpose: "verify" | "unlock";
+      purpose: "verify" | "unlock" | "change_email" | "reset" | "revert_email";
       email: string;
       tokenHash: string;
       expiresAt: Date;
@@ -147,7 +154,7 @@ export class AuthRepository {
 
   async emailTokensSince(
     userId: string,
-    purpose: "verify" | "unlock",
+    purpose: "verify" | "unlock" | "change_email" | "reset" | "revert_email",
     since: Date,
     db: Database | Transaction = this.db,
   ): Promise<number> {
@@ -168,7 +175,7 @@ export class AuthRepository {
    * Uses a token once, in one statement: two clicks at the same moment can't both succeed. The account must still
    * have the address the link was sent to.
    */
-  async useEmailToken(purpose: "verify" | "unlock", tokenHash: string): Promise<string | null> {
+  async useEmailToken(purpose: "verify" | "unlock" | "reset", tokenHash: string): Promise<string | null> {
     const rows = await this.db
       .update(emailTokens)
       .set({ usedAt: new Date() })
@@ -183,6 +190,201 @@ export class AuthRepository {
       )
       .returning({ userId: emailTokens.userId });
     return rows[0]?.userId ?? null;
+  }
+
+  /**
+   * Moves the account to the address a change link was sent to, and marks it confirmed: clicking the link proves
+   * it. The token is spent in the same transaction, so a refused change (the address was taken since) can be
+   * retried. Returns "taken" when another account has that address, null when the link isn't valid.
+   */
+  async applyEmailChange(tokenHash: string): Promise<{ userId: string; email: string } | "taken" | null> {
+    try {
+      return await this.db.transaction(async (tx) => {
+        const [token] = await tx
+          .update(emailTokens)
+          .set({ usedAt: new Date() })
+          .where(
+            and(
+              eq(emailTokens.tokenHash, tokenHash),
+              eq(emailTokens.purpose, "change_email"),
+              isNull(emailTokens.usedAt),
+              gt(emailTokens.expiresAt, sql`now()`),
+            ),
+          )
+          .returning({ userId: emailTokens.userId, email: emailTokens.email });
+        if (!token) return null;
+        if (await this.addressReserved(token.email, token.userId, tx)) throw new AddressReserved();
+        await tx
+          .update(users)
+          .set({ email: token.email, emailVerifiedAt: sql`now()` })
+          .where(eq(users.id, token.userId));
+        return token;
+      });
+    } catch (error) {
+      if (pgCode(error) === "23505" || error instanceof AddressReserved) return "taken";
+      throw error;
+    }
+  }
+
+  /**
+   * Cancels every link that could still move the account or set its password: after a password change, a reset
+   * or "sign out everywhere else", a link someone else already holds must stop working.
+   */
+  async cancelAccountLinks(userId: string, db: Database | Transaction = this.db): Promise<void> {
+    await db
+      .update(emailTokens)
+      .set({ usedAt: new Date() })
+      .where(
+        and(
+          eq(emailTokens.userId, userId),
+          isNull(emailTokens.usedAt),
+          // Not "revert_email": that link belongs to the old address, and whoever holds the account now must not
+          // be able to cancel it. It stops working only when used or expired.
+          inArray(emailTokens.purpose, ["change_email", "reset"]),
+        ),
+      );
+  }
+
+  /**
+   * "This wasn't me": puts back the address the link was sent to, sets the new password, signs out every session
+   * and cancels every other pending link, in one transaction. "taken" when another account has the address now.
+   */
+  async revertEmail(tokenHash: string, passwordHash: string): Promise<string | "taken" | null> {
+    try {
+      return await this.db.transaction(async (tx) => {
+        const [token] = await tx
+          .update(emailTokens)
+          .set({ usedAt: new Date() })
+          .where(
+            and(
+              eq(emailTokens.tokenHash, tokenHash),
+              eq(emailTokens.purpose, "revert_email"),
+              isNull(emailTokens.usedAt),
+              gt(emailTokens.expiresAt, sql`now()`),
+            ),
+          )
+          .returning({ userId: emailTokens.userId, email: emailTokens.email });
+        if (!token) return null;
+        await tx
+          .update(users)
+          .set({
+            email: token.email,
+            emailVerifiedAt: sql`now()`,
+            passwordHash,
+            failedLoginCount: 0,
+            lockedUntil: null,
+          })
+          .where(eq(users.id, token.userId));
+        await tx
+          .update(sessions)
+          .set({ revokedAt: new Date() })
+          .where(and(eq(sessions.userId, token.userId), isNull(sessions.revokedAt)));
+        await this.cancelAccountLinks(token.userId, tx);
+        // After two moves (a → b → c) the second way back went to b, which may be the attacker's own address.
+        // Only links issued after this one die: an earlier link always went to an earlier holder of the account,
+        // so the owner's way back survives an attacker using theirs first. Compared in SQL to keep microseconds.
+        await tx
+          .update(emailTokens)
+          .set({ usedAt: new Date() })
+          .where(
+            and(
+              eq(emailTokens.userId, token.userId),
+              eq(emailTokens.purpose, "revert_email"),
+              isNull(emailTokens.usedAt),
+              gt(
+                emailTokens.createdAt,
+                sql`(SELECT created_at FROM email_tokens WHERE token_hash = ${tokenHash})`,
+              ),
+            ),
+          );
+        return token.userId;
+      });
+    } catch (error) {
+      if (pgCode(error) === "23505") return "taken";
+      throw error;
+    }
+  }
+
+  /** Taken by an account, or held for another account's "This wasn't me" link. */
+  async emailInUse(email: string, forUserId?: string): Promise<boolean> {
+    const [row] = await this.db.select({ id: users.id }).from(users).where(eq(users.email, email)).limit(1);
+    return Boolean(row) || (await this.addressReserved(email, forUserId));
+  }
+
+  /**
+   * While a "This wasn't me" link is unused and unexpired, the address it was sent to stays reserved for that
+   * account: otherwise whoever moved the account could sign up with the old address and make the way back fail.
+   */
+  async addressReserved(
+    email: string,
+    exceptUserId?: string,
+    db: Database | Transaction = this.db,
+  ): Promise<boolean> {
+    const [row] = await db
+      .select({ id: emailTokens.userId })
+      .from(emailTokens)
+      .where(
+        and(
+          eq(emailTokens.email, email),
+          eq(emailTokens.purpose, "revert_email"),
+          isNull(emailTokens.usedAt),
+          gt(emailTokens.expiresAt, sql`now()`),
+          exceptUserId ? ne(emailTokens.userId, exceptUserId) : undefined,
+        ),
+      )
+      .limit(1);
+    return Boolean(row);
+  }
+
+  async updateFullName(userId: string, fullName: string): Promise<void> {
+    await this.db.update(users).set({ fullName }).where(eq(users.id, userId));
+  }
+
+  async updatePassword(userId: string, passwordHash: string): Promise<void> {
+    await this.db
+      .update(users)
+      .set({ passwordHash, failedLoginCount: 0, lockedUntil: null })
+      .where(eq(users.id, userId));
+  }
+
+  /** Active sessions of one user, newest use first. The public id is a prefix of the hash, never the token. */
+  async listSessions(userId: string) {
+    return this.db
+      .select({
+        tokenHash: sessions.tokenHash,
+        createdAt: sessions.createdAt,
+        lastSeenAt: sessions.lastSeenAt,
+        ipAddress: sessions.ipAddress,
+        userAgent: sessions.userAgent,
+      })
+      .from(sessions)
+      .where(and(eq(sessions.userId, userId), isNull(sessions.revokedAt), gt(sessions.expiresAt, sql`now()`)))
+      .orderBy(desc(sessions.lastSeenAt));
+  }
+
+  /** Ends one of the user's own sessions by its public id. Returns false when there was none to end. */
+  async revokeSessionById(userId: string, publicId: string): Promise<boolean> {
+    const rows = await this.db
+      .update(sessions)
+      .set({ revokedAt: new Date() })
+      .where(
+        and(
+          eq(sessions.userId, userId),
+          isNull(sessions.revokedAt),
+          sql`left(${sessions.tokenHash}, ${SESSION_ID_LENGTH}) = ${publicId}`,
+        ),
+      )
+      .returning({ tokenHash: sessions.tokenHash });
+    return rows.length > 0;
+  }
+
+  async revokeOtherSessions(userId: string, keepTokenHash: string): Promise<void> {
+    await this.db
+      .update(sessions)
+      .set({ revokedAt: new Date() })
+      .where(
+        and(eq(sessions.userId, userId), isNull(sessions.revokedAt), ne(sessions.tokenHash, keepTokenHash)),
+      );
   }
 
   /** Serialises verification requests of one user until the transaction ends, so the hourly limit is exact. */
@@ -223,3 +425,6 @@ export class AuthRepository {
     await this.db.update(sessions).set({ revokedAt: new Date() }).where(eq(sessions.tokenHash, tokenHash));
   }
 }
+
+/** Thrown inside a transaction so the spent link rolls back with it. */
+class AddressReserved extends Error {}

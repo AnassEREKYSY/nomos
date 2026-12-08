@@ -59,3 +59,60 @@ export function unlockEmail(fullName: string, url: string, lockMinutes: number):
     ),
   };
 }
+
+/** To the new address. No name, like the verification email: whoever typed the address hasn't proven it. */
+export function emailChangeConfirmation(url: string): AccountEmail {
+  return {
+    subject: "Confirm your new email for Nomos",
+    ...render(
+      "Hello,",
+      ["Someone asked to use this address for their Nomos account. If it was you, confirm it."],
+      { label: "Use this email", url },
+      "The link works once, for 24 hours. Until then, the account keeps its current email. If it wasn't you, ignore this email.",
+    ),
+  };
+}
+
+/** To the current address, when a change to another one is asked for. The link works before and after. */
+export function emailChangeNotice(fullName: string, newEmail: string, url: string): AccountEmail {
+  return {
+    subject: "Your Nomos email is about to change",
+    ...render(
+      `Hello ${fullName},`,
+      [
+        `Someone signed in to your account asked to move it to ${newEmail}. It changes once that address confirms.`,
+        "If it wasn't you, use the link below: it keeps (or brings back) this address, sets a new password and signs everyone out.",
+      ],
+      { label: "This wasn't me", url },
+      "The link works once, for 7 days. You get this email because it is your account's current address.",
+    ),
+  };
+}
+
+export function passwordChangedNotice(fullName: string, url: string): AccountEmail {
+  return {
+    subject: "Your Nomos password was changed",
+    ...render(
+      `Hello ${fullName},`,
+      [
+        "Your password was just changed, and every other browser was signed out.",
+        "If it wasn't you, set a new password with the link below. It signs out everyone, including whoever changed it.",
+      ],
+      { label: "Set a new password", url },
+      "The link works once, for 1 hour.",
+    ),
+  };
+}
+
+/** From "Forgot password?". Goes to the account's own address only. */
+export function passwordResetEmail(fullName: string, url: string): AccountEmail {
+  return {
+    subject: "Set a new password for Nomos",
+    ...render(
+      `Hello ${fullName},`,
+      ["Someone, maybe you, asked to set a new password for your Nomos account."],
+      { label: "Set a new password", url },
+      "The link works once, for 1 hour. If it wasn't you, ignore this email: your password stays the same.",
+    ),
+  };
+}
