@@ -1,0 +1,264 @@
+import { ConflictException, Inject, Injectable, Logger, UnprocessableEntityException } from "@nestjs/common";
+import {
+  DEFAULT_REMINDER_STEPS,
+  type Invoice,
+  type Reminder,
+  type ReminderSettings,
+  type ReminderTone,
+} from "@nomos/shared";
+import { type DatabaseHandle, withTenant } from "../../database/client.js";
+import { DATABASE } from "../../database/database.module.js";
+import { type Scope } from "../catalog/scope.js";
+import { InvoicesService } from "../documents/invoices.service.js";
+import { renderDocumentPdf } from "../documents/pdf/document-pdf.js";
+import { MAILER, Mailer } from "./mailer.js";
+import { reminderEmail } from "./reminder-email.js";
+import { type Candidate, type ReminderRow, RemindersRepository } from "./reminders.repository.js";
+
+/** A reminder claimed this long ago and never confirmed was interrupted: it is marked failed, never resent. */
+const STALE_AFTER_MS = 60 * 60 * 1000;
+/** A hand-sent reminder at most this often per invoice, so a double click or an impatient user can't spam a client. */
+const MANUAL_GAP_MS = 24 * 60 * 60 * 1000;
+
+const OPEN = new Set(["issued", "partially_paid"]);
+
+export interface ScanResult {
+  candidates: number;
+  sent: number;
+  notSent: number;
+  failed: number;
+  skipped: number;
+  stale: number;
+}
+
+/**
+ * Chases unpaid invoices. The rules that matter:
+ * - Off until the company turns it on.
+ * - One step of one invoice is claimed once (unique index): never sent twice, whatever runs at the same time.
+ * - Checked again right before sending, with the invoice locked: a paid invoice is never chased.
+ * - Only the latest step that is due goes out: a company turning reminders on late doesn't fire three at once.
+ * - Never reported as sent unless the email provider accepted it.
+ */
+@Injectable()
+export class RemindersService {
+  private readonly logger = new Logger(RemindersService.name);
+
+  constructor(
+    @Inject(DATABASE) private readonly db: DatabaseHandle,
+    private readonly repo: RemindersRepository,
+    private readonly invoices: InvoicesService,
+    @Inject(MAILER) private readonly mailer: Mailer,
+  ) {}
+
+  async settings(scope: Scope): Promise<ReminderSettings & { emailReady: boolean }> {
+    const row = await withTenant(this.db.db, scope, (tx) => this.repo.settings(tx, scope.companyId));
+    return {
+      enabled: row?.enabled ?? false,
+      steps: row?.steps ?? DEFAULT_REMINDER_STEPS,
+      emailReady: this.mailer.ready,
+    };
+  }
+
+  async saveSettings(
+    scope: Scope,
+    input: ReminderSettings,
+  ): Promise<ReminderSettings & { emailReady: boolean }> {
+    await withTenant(this.db.db, scope, async (tx) => {
+      await this.repo.saveSettings(tx, scope.companyId, input);
+      await this.repo.audit(tx, {
+        companyId: scope.companyId,
+        userId: scope.userId,
+        action: "reminders.settings",
+        entityId: scope.companyId,
+        metadata: input,
+      });
+    });
+    return this.settings(scope);
+  }
+
+  async history(scope: Scope, invoiceId: string): Promise<Reminder[]> {
+    await this.invoices.get(scope, invoiceId); // 404 for another company's invoice
+    const rows = await withTenant(this.db.db, scope, (tx) =>
+      this.repo.history(tx, scope.companyId, invoiceId),
+    );
+    return rows.map(toReminder);
+  }
+
+  /** Sends a reminder now, by hand, in the friendly tone unless an earlier one went out. */
+  async sendNow(scope: Scope, invoiceId: string): Promise<Reminder> {
+    const invoice = await this.invoices.get(scope, invoiceId);
+    if (invoice.kind === "credit_note" || !OPEN.has(invoice.status) || invoice.amountDueMinor === 0) {
+      throw new ConflictException("Only an issued invoice with something left to pay can be chased");
+    }
+    const past = await this.history(scope, invoiceId);
+    const recent = past.find((r) => r.status === "sent" || r.status === "sending");
+    if (recent && Date.now() - Date.parse(recent.createdAt) < MANUAL_GAP_MS) {
+      throw new ConflictException("A reminder already went out for this invoice in the last 24 hours");
+    }
+    const tone: ReminderTone = past.some((r) => r.status === "sent") ? "firm" : "friendly";
+    const daysLate = invoice.dueDate ? Math.max(0, daysBetween(invoice.dueDate, new Date())) : 0;
+    const row = await this.deliver(scope, invoiceId, null, tone, daysLate, { manual: true });
+    if (!row) throw new ConflictException("This invoice can't be chased any more");
+    return toReminder(row);
+  }
+
+  /**
+   * One pass of the worker: marks interrupted sends as failed, then sends what is due. Safe to run any number of
+   * times, at the same time, on several machines.
+   */
+  async scan(now: Date): Promise<ScanResult> {
+    const result: ScanResult = { candidates: 0, sent: 0, notSent: 0, failed: 0, skipped: 0, stale: 0 };
+    const system = { companyId: null, userId: null };
+    result.stale = await withTenant(this.db.db, system, (tx) =>
+      this.repo.failStale(tx, new Date(now.getTime() - STALE_AFTER_MS)),
+    );
+    const candidates = await withTenant(this.db.db, system, (tx) => this.repo.candidates(tx, now));
+    result.candidates = candidates.length;
+    for (const candidate of candidates) {
+      try {
+        const row = await this.chase(candidate);
+        if (!row) result.skipped += 1;
+        else if (row.status === "sent") result.sent += 1;
+        else if (row.status === "not_sent") result.notSent += 1;
+        else result.failed += 1;
+      } catch (error) {
+        // One company's problem never stops the others.
+        result.failed += 1;
+        this.logger.error(`Reminder for invoice ${candidate.invoiceId} failed: ${String(error)}`);
+      }
+    }
+    return result;
+  }
+
+  /** Picks the step that is due for one invoice, if any, and sends it. */
+  private async chase({ companyId, invoiceId, daysLate }: Candidate): Promise<ReminderRow | null> {
+    const scope = { companyId, userId: "" };
+    const { steps, enabled } = await this.settings(scope);
+    if (!enabled) return null;
+    const due = steps.map((s, i) => ({ ...s, i })).filter((s) => s.afterDays <= daysLate);
+    const step = due.at(-1);
+    if (!step) return null;
+    const past = await withTenant(this.db.db, scope, (tx) => this.repo.history(tx, companyId, invoiceId));
+    // This step or a later one already went out (or was tried): nothing more to send now.
+    if (past.some((r) => r.step !== null && r.step >= step.i)) return null;
+    return this.deliver(scope, invoiceId, step.i, step.tone, daysLate, { manual: false });
+  }
+
+  /**
+   * Claims, sends, and records the outcome. The claim is committed before the email goes out, so a crash can
+   * leave a reminder unconfirmed (then marked failed) but can never send it twice.
+   */
+  private async deliver(
+    scope: Scope,
+    invoiceId: string,
+    step: number | null,
+    tone: ReminderTone,
+    daysLate: number,
+    { manual }: { manual: boolean },
+  ): Promise<ReminderRow | null> {
+    let invoice!: Invoice;
+    let toEmail: string | null = null;
+    let replyTo: string | null = null;
+    const claimed = await withTenant(this.db.db, scope, async (tx) => {
+      await this.repo.lockInvoice(tx, scope.companyId, invoiceId);
+      invoice = await this.invoices.get(scope, invoiceId);
+      if (invoice.kind === "credit_note" || !OPEN.has(invoice.status) || invoice.amountDueMinor === 0)
+        return null;
+      const contacts = await this.repo.contacts(tx, scope.companyId, invoice.clientId);
+      toEmail = contacts.clientEmail;
+      replyTo = contacts.companyEmail;
+      if (!toEmail) {
+        if (manual) throw new UnprocessableEntityException("Add an email address to this client first");
+        return null; // Checked again next hour: the user may add the address.
+      }
+      const email = reminderEmail(invoice, tone, daysLate);
+      const ready = this.mailer.ready;
+      const id = await this.repo.claim(tx, {
+        companyId: scope.companyId,
+        invoiceId,
+        step,
+        tone,
+        status: ready ? "sending" : "not_sent",
+        toEmail,
+        subject: email.subject,
+        body: email.text,
+        error: ready ? null : "Email sending isn't set up yet",
+        createdBy: scope.userId || null,
+      });
+      if (!id) return null; // Claimed by someone else: they send it.
+      return { id, email, ready };
+    });
+    if (!claimed) return null;
+    if (!claimed.ready) {
+      return withTenant(
+        this.db.db,
+        scope,
+        async (tx) => (await this.repo.find(tx, scope.companyId, claimed.id)) ?? null,
+      );
+    }
+
+    let outcome: { status: "sent" | "failed"; error?: string };
+    try {
+      const pdf = await renderDocumentPdf({ ...invoice, type: "invoice" });
+      await this.mailer.send({
+        to: toEmail as unknown as string,
+        fromName: `${invoice.company?.name ?? "Nomos"} via Nomos`,
+        replyTo,
+        subject: claimed.email.subject,
+        text: claimed.email.text,
+        html: claimed.email.html,
+        attachments: [
+          {
+            filename: `${(invoice.number ?? "facture").replace(/[^A-Za-z0-9._-]/g, "_")}.pdf`,
+            content: pdf,
+            contentType: "application/pdf",
+          },
+        ],
+      });
+      outcome = { status: "sent" };
+    } catch (error) {
+      outcome = { status: "failed", error: providerMessage(error) };
+    }
+    return withTenant(this.db.db, scope, async (tx) => {
+      const row = await this.repo.finish(tx, scope.companyId, claimed.id, outcome);
+      await this.repo.audit(tx, {
+        companyId: scope.companyId,
+        userId: scope.userId || null,
+        action: outcome.status === "sent" ? "reminder.sent" : "reminder.failed",
+        entityId: invoiceId,
+        metadata: {
+          reminderId: claimed.id,
+          step,
+          tone,
+          manual,
+          ...(outcome.error ? { error: outcome.error } : {}),
+        },
+      });
+      return row;
+    });
+  }
+}
+
+function toReminder(row: ReminderRow): Reminder {
+  return {
+    id: row.id,
+    step: row.step,
+    tone: row.tone,
+    status: row.status,
+    toEmail: row.toEmail,
+    subject: row.subject,
+    error: row.error,
+    sentAt: row.sentAt?.toISOString() ?? null,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
+
+function daysBetween(isoDay: string, now: Date): number {
+  return Math.floor((now.getTime() - Date.parse(`${isoDay}T00:00:00Z`)) / 86_400_000);
+}
+
+/** The provider's reason, short, without anything that could hold a credential. */
+function providerMessage(error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error);
+  return text.replace(/\/\/[^@\s]+@/g, "//***@").slice(0, 300);
+}
