@@ -5,6 +5,7 @@ import {
   Delete,
   Get,
   Header,
+  Headers,
   HttpCode,
   Param,
   ParseUUIDPipe,
@@ -22,9 +23,11 @@ import {
   type Invoice,
   type InvoiceDraftInput,
   type Page,
+  type PaymentData,
   creditNoteSchema,
   invoiceListQuerySchema,
   invoiceDraftSchema,
+  paymentInputSchema,
 } from "@nomos/shared";
 import { ZodValidationPipe } from "../../common/zod-validation.pipe.js";
 import { SessionGuard } from "../auth/session.guard.js";
@@ -64,10 +67,11 @@ export class InvoicesController {
   @Put(":invoiceId")
   update(
     @Req() request: CompanyRequest,
+    @Headers("if-match") ifMatch: string | undefined,
     @Param("invoiceId", ParseUUIDPipe) id: string,
     @Body(new ZodValidationPipe(invoiceDraftSchema)) body: InvoiceDraftInput,
   ): Promise<Invoice> {
-    return this.invoices.updateDraft(scopeOf(request), id, body);
+    return this.invoices.updateDraft(scopeOf(request), id, body, ifMatch);
   }
 
   @Delete(":invoiceId")
@@ -92,6 +96,24 @@ export class InvoicesController {
   }
 
   /** The PDF, from the frozen document once issued. A draft gets a watermark. */
+  @Post(":invoiceId/payments")
+  recordPayment(
+    @Req() request: CompanyRequest,
+    @Param("invoiceId", ParseUUIDPipe) id: string,
+    @Body(new ZodValidationPipe(paymentInputSchema)) body: PaymentData,
+  ): Promise<Invoice> {
+    return this.invoices.recordPayment(scopeOf(request), id, body);
+  }
+
+  @Delete(":invoiceId/payments/:paymentId")
+  removePayment(
+    @Req() request: CompanyRequest,
+    @Param("invoiceId", ParseUUIDPipe) id: string,
+    @Param("paymentId", ParseUUIDPipe) paymentId: string,
+  ): Promise<Invoice> {
+    return this.invoices.removePayment(scopeOf(request), id, paymentId);
+  }
+
   @Get(":invoiceId/pdf")
   @Header("Cache-Control", "private, no-store")
   @RouteConfig(PDF_LIMIT)

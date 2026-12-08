@@ -24,6 +24,7 @@ import {
   mentionsFor,
 } from "./document-context.js";
 import { InvoicesRepository } from "./invoices.repository.js";
+import { assertUnchanged } from "./if-match.js";
 import { priceLines, toInput, toLine } from "./lines.js";
 import { type QuoteRow, QuotesRepository } from "./quotes.repository.js";
 
@@ -96,10 +97,11 @@ export class QuotesService {
     });
   }
 
-  updateDraft(scope: Scope, id: string, input: QuoteDraftInput): Promise<Quote> {
+  updateDraft(scope: Scope, id: string, input: QuoteDraftInput, ifMatch?: string): Promise<Quote> {
     return this.tx(scope, async (tx) => {
       const current = await this.quotes.find(tx, scope.companyId, id, true);
       assertDraft(current);
+      assertUnchanged(ifMatch, current.updatedAt);
       const { rules } = await this.context.forIssue(tx, scope.companyId);
       if (input.clientId !== current.clientId) await this.context.client(tx, scope.companyId, input.clientId);
       const { rows, totals } = priceLines(input.lines, rules.vat.charged, { keepRates: true });

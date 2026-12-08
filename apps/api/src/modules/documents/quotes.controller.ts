@@ -5,6 +5,7 @@ import {
   Delete,
   Get,
   Header,
+  Headers,
   HttpCode,
   Param,
   ParseUUIDPipe,
@@ -64,10 +65,11 @@ export class QuotesController {
   @Put(":quoteId")
   update(
     @Req() request: CompanyRequest,
+    @Headers("if-match") ifMatch: string | undefined,
     @Param("quoteId", ParseUUIDPipe) id: string,
     @Body(new ZodValidationPipe(quoteDraftSchema)) body: QuoteDraftInput,
   ): Promise<Quote> {
-    return this.quotes.updateDraft(scopeOf(request), id, body);
+    return this.quotes.updateDraft(scopeOf(request), id, body, ifMatch);
   }
 
   @Delete(":quoteId")
