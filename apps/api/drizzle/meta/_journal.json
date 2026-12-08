@@ -71,6 +71,13 @@
       "when": 1796720745337,
       "tag": "0009_reminders",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1796735020252,
+      "tag": "0010_name_collation",
+      "breakpoints": true
     }
   ]
 }

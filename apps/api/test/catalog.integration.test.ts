@@ -149,6 +149,33 @@ describe.skipIf(!ownerUrl)("clients and products (integration)", () => {
       expect(res.statusCode).toBe(201);
     });
 
+    it("sorts names the way people read them, the same on every server, and pages through them exactly", async () => {
+      // With a C collation every capital comes before every small letter and "É" after "z".
+      for (const name of [
+        "Ysé zola",
+        "Éric Ozanne",
+        "eric Ozanne",
+        "Zoé Ozanne",
+        "alain Ozanne",
+        "Benoît Ozanne",
+      ]) {
+        await call("POST", `/companies/${aliceCompany}/clients`, alice, { kind: "individual", name });
+      }
+      const seen: string[] = [];
+      let cursor: string | null = "";
+      while (cursor !== null) {
+        const page = await call(
+          "GET",
+          `/companies/${aliceCompany}/clients?q=oz&limit=1${cursor ? `&cursor=${cursor}` : ""}`,
+          alice,
+        );
+        const body = page.json() as { items: { name: string }[]; nextCursor: string | null };
+        seen.push(...body.items.map((c) => c.name));
+        cursor = body.nextCursor;
+      }
+      expect(seen).toEqual(["alain Ozanne", "Benoît Ozanne", "eric Ozanne", "Éric Ozanne", "Zoé Ozanne"]);
+    });
+
     it("searches by any part of the name and pages without gaps or repeats, ties included", async () => {
       // Three identical names: only the id tie-breaker keeps them in a stable order across pages.
       for (const name of ["Zeta 2", "Zeta 1", "Zeta same", "Zeta same", "Zeta same", "Zeta 3"]) {
