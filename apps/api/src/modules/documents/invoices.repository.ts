@@ -101,6 +101,13 @@ export class InvoicesRepository {
     return rows;
   }
 
+  /** Locks a quote row for the rest of the transaction. */
+  async lockQuote(tx: Transaction, companyId: string, quoteId: string): Promise<void> {
+    await tx.execute(
+      sql`SELECT 1 FROM quotes WHERE company_id = ${companyId} AND id = ${quoteId} FOR UPDATE`,
+    );
+  }
+
   /** The final invoice made from a quote, if any. */
   async finalOf(tx: Transaction, companyId: string, quoteId: string) {
     const [row] = await tx

@@ -192,6 +192,9 @@ export class InvoicesService {
     return this.tx(scope, async (tx) => {
       const draft = await this.invoices.find(tx, scope.companyId, id, true);
       assertDraft(draft);
+      // A deposit and the final invoice of the same quote are issued one after the other, never at the same moment:
+      // the final invoice sees every deposit issued before it, and no deposit slips in after it.
+      if (draft.quoteId) await this.invoices.lockQuote(tx, scope.companyId, draft.quoteId);
       const lines = (await this.invoices.lines(tx, scope.companyId, id)).map(toInput);
       if (lines.length === 0) unprocessable("lines", "Add at least one line before issuing");
       const { company, today, rules, ruleSetIds } = await this.context.forIssue(tx, scope.companyId, now);
