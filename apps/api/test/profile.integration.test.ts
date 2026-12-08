@@ -452,6 +452,27 @@ describe.skipIf(!ownerUrl)("profile (integration)", () => {
   });
 
   describe("forgot password", () => {
+    it("never puts the account's name in an email: sign-up doesn't prove the address", async () => {
+      const email = `stranger-${Date.now()}@profile.fr`;
+      const spam = "Your parcel is held, pay at evil.example";
+      await app.inject({
+        method: "POST",
+        url: "/api/v1/auth/sign-up",
+        remoteAddress: `10.55.${testNumber}.1`,
+        headers: { origin: ORIGIN },
+        payload: { email, password: PASSWORD, fullName: spam },
+      });
+      await call("POST", "/auth/forgot-password", undefined, { email });
+      for (let i = 0; i < 6; i++) await signIn(email, "wrong password, again and again", 20 + i);
+      await vi.waitFor(() =>
+        expect(mailer.sent.filter((e) => e.to === email).length).toBeGreaterThanOrEqual(2),
+      );
+      for (const sent of mailer.sent.filter((e) => e.to === email)) {
+        expect(sent.text).not.toContain("evil.example");
+        expect(sent.html ?? "").not.toContain("evil.example");
+      }
+    });
+
     it("answers the same for an unknown address, and resets with the emailed link, signing everyone out", async () => {
       const unknown = await call("POST", "/auth/forgot-password", undefined, {
         email: `nobody-${Date.now()}@profile.fr`,

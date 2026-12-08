@@ -2,7 +2,7 @@
 # The web app, as Next's standalone server. Build from the repository root:
 #   docker build -f apps/web/Dockerfile -t nomos-web .
 
-FROM node:22-alpine AS base
+FROM node:22-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS base
 ENV PNPM_HOME=/pnpm PATH=/pnpm:$PATH NEXT_TELEMETRY_DISABLED=1
 RUN corepack enable
 WORKDIR /repo
@@ -20,7 +20,7 @@ COPY apps/web apps/web
 # NODE_ENV=production at build time: HSTS and the production CSP are decided here.
 RUN pnpm --filter @nomos/shared build && NODE_ENV=production pnpm --filter @nomos/web build
 
-FROM node:22-alpine AS runtime
+FROM node:22-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS runtime
 LABEL org.opencontainers.image.source=https://github.com/AnassEREKYSY/nomos
 ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 HOSTNAME=0.0.0.0 PORT=3000
 WORKDIR /app

@@ -1,4 +1,4 @@
-import { Inject, Injectable } from "@nestjs/common";
+import { ConflictException, Inject, Injectable } from "@nestjs/common";
 import {
   type CompanyProfileInput,
   type CompanySummary,
@@ -7,7 +7,7 @@ import {
 } from "@nomos/shared";
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
-import { type DatabaseHandle, withTenant } from "../../database/client.js";
+import { type DatabaseHandle, type Transaction, withTenant } from "../../database/client.js";
 import { DATABASE } from "../../database/database.module.js";
 import {
   clients,
@@ -17,6 +17,9 @@ import {
   memberships,
   products,
 } from "../../database/schema/index.js";
+
+/** Companies one account can own. */
+export const MAX_OWNED_COMPANIES = 10;
 
 export interface CompanyRecord {
   id: string;
@@ -53,6 +56,7 @@ export class CompaniesRepository {
   ): Promise<string> {
     const companyId = randomUUID();
     await withTenant(this.database.db, { companyId, userId }, async (tx) => {
+      await this.assertBelowCap(tx, userId);
       await tx.insert(companies).values({
         id: companyId,
         countryCode: input.countryCode,
@@ -117,6 +121,7 @@ export class CompaniesRepository {
 
       const id = randomUUID();
       await setTenant(id);
+      await this.assertBelowCap(tx, userId);
       await tx.insert(companies).values({
         id,
         countryCode: from.countryCode,
@@ -169,6 +174,34 @@ export class CompaniesRepository {
         },
       };
     });
+  }
+
+  /**
+   * Refuses a company past the cap, inside the transaction that creates it, under a lock per user: two creations at
+   * the same moment are counted one after the other, so the cap is never passed.
+   */
+  private async assertBelowCap(tx: Transaction, userId: string): Promise<void> {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`owned-companies:${userId}`}))`);
+    const [row] = await tx
+      .select({ count: sql<number>`count(*)::int` })
+      .from(memberships)
+      .where(and(eq(memberships.userId, userId), eq(memberships.role, "owner")));
+    if ((row?.count ?? 0) >= MAX_OWNED_COMPANIES) {
+      throw new ConflictException(
+        `You already own ${MAX_OWNED_COMPANIES} companies, the most one account can have`,
+      );
+    }
+  }
+
+  /** How many companies the user owns. */
+  async ownedCount(userId: string): Promise<number> {
+    const [row] = await withTenant(this.database.db, { companyId: null, userId }, (tx) =>
+      tx
+        .select({ count: sql<number>`count(*)::int` })
+        .from(memberships)
+        .where(and(eq(memberships.userId, userId), eq(memberships.role, "owner"))),
+    );
+    return row?.count ?? 0;
   }
 
   /** Whether one of the user's companies has this SIREN: a second click on "create" mustn't make a twin. */

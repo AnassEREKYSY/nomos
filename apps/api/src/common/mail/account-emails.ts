@@ -44,11 +44,13 @@ export function verificationEmail(url: string): AccountEmail {
   };
 }
 
-export function unlockEmail(fullName: string, url: string, lockMinutes: number): AccountEmail {
+// No account email carries the account's name: sign-up doesn't prove the address, so a name would let anyone
+// put their own text in an email Nomos sends to a stranger. Every email greets with "Hello,".
+export function unlockEmail(url: string, lockMinutes: number): AccountEmail {
   return {
     subject: "Your Nomos account was locked",
     ...render(
-      `Hello ${fullName},`,
+      "Hello,",
       [
         "Someone, maybe you, entered a wrong password for your account several times, so it is locked for " +
           `${lockMinutes} minutes.`,
@@ -74,11 +76,11 @@ export function emailChangeConfirmation(url: string): AccountEmail {
 }
 
 /** To the current address, when a change to another one is asked for. The link works before and after. */
-export function emailChangeNotice(fullName: string, newEmail: string, url: string): AccountEmail {
+export function emailChangeNotice(newEmail: string, url: string): AccountEmail {
   return {
     subject: "Your Nomos email is about to change",
     ...render(
-      `Hello ${fullName},`,
+      "Hello,",
       [
         `Someone signed in to your account asked to move it to ${newEmail}. It changes once that address confirms.`,
         "If it wasn't you, use the link below: it keeps (or brings back) this address, sets a new password and signs everyone out.",
@@ -89,11 +91,11 @@ export function emailChangeNotice(fullName: string, newEmail: string, url: strin
   };
 }
 
-export function passwordChangedNotice(fullName: string, url: string): AccountEmail {
+export function passwordChangedNotice(url: string): AccountEmail {
   return {
     subject: "Your Nomos password was changed",
     ...render(
-      `Hello ${fullName},`,
+      "Hello,",
       [
         "Your password was just changed, and every other browser was signed out.",
         "If it wasn't you, set a new password with the link below. It signs out everyone, including whoever changed it.",
@@ -105,11 +107,11 @@ export function passwordChangedNotice(fullName: string, url: string): AccountEma
 }
 
 /** From "Forgot password?". Goes to the account's own address only. */
-export function passwordResetEmail(fullName: string, url: string): AccountEmail {
+export function passwordResetEmail(url: string): AccountEmail {
   return {
     subject: "Set a new password for Nomos",
     ...render(
-      `Hello ${fullName},`,
+      "Hello,",
       ["Someone, maybe you, asked to set a new password for your Nomos account."],
       { label: "Set a new password", url },
       "The link works once, for 1 hour. If it wasn't you, ignore this email: your password stays the same.",

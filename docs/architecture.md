@@ -151,6 +151,25 @@ Still accepted: sign-up answers 409 when an email is taken. Hiding it means not 
 would come with the confirmation link), which would lock everyone out on a server without email. It is limited to
 5 attempts a minute per address.
 
+### Account emails and links
+
+- Sign-up doesn't prove the address, so no account email carries the account's name: anyone could otherwise put
+  their own text in an email Nomos sends to a stranger. Every email greets with "Hello,".
+- An email change sends a "This wasn't me" link to the old address, valid 7 days. It restores the old address, sets a
+  new password, signs out every session and cancels pending links. Whoever holds the account can't cancel it, and the
+  old address stays reserved while it is open. The trade-off, chosen on purpose: for those 7 days the old address can
+  take the account back even after a legitimate change (an old work mailbox that someone else now reads). A stolen
+  account is the worse outcome.
+- Limits: 600 changes per session in 10 minutes (signing out is never refused), at most 10 companies owned per
+  account (counted under a per-user lock), and a daily purge of sessions and links that ended more than 30 days ago.
+
+### Roles
+
+Owners and admins change what is printed on documents and how VAT is charged (company details, business structure,
+reminder settings); only the owner starts a new company from one. Members can work with documents and payments. No
+invitation flow exists yet, so no account is a member today. Before invitations ship, decide whether reversing a
+payment and issuing a credit note should need an owner or an admin.
+
 ## Money, numbers and dates
 
 - **Money** is an integer number of minor units (cents) everywhere: database, API, JSON. Never floats.
