@@ -1,6 +1,6 @@
 import { Injectable } from "@nestjs/common";
 import { type ReminderSettings, type ReminderTone } from "@nomos/shared";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, sql } from "drizzle-orm";
 import { type Transaction } from "../../database/client.js";
 import {
   auditLog,
@@ -79,7 +79,7 @@ export class RemindersRepository {
       .from(clients)
       .where(and(eq(clients.companyId, companyId), eq(clients.id, clientId)));
     const [company] = await tx
-      .select({ email: companies.email, timeZone: countries.timeZone })
+      .select({ email: companies.email, timeZone: countries.timeZone, createdAt: companies.createdAt })
       .from(companies)
       .innerJoin(countries, eq(countries.code, companies.countryCode))
       .where(eq(companies.id, companyId));
@@ -87,7 +87,23 @@ export class RemindersRepository {
       clientEmail: client?.email?.trim() || null,
       companyEmail: company?.email?.trim() || null,
       timeZone: company?.timeZone ?? "UTC",
+      companyCreatedAt: company?.createdAt ?? new Date(),
     };
+  }
+
+  /** Emails handed to the provider (or being handed) by this company since `since`, every invoice together. */
+  async emailsSince(tx: Transaction, companyId: string, since: Date): Promise<number> {
+    const [row] = await tx
+      .select({ count: sql<number>`count(*)::int` })
+      .from(reminders)
+      .where(
+        and(
+          eq(reminders.companyId, companyId),
+          inArray(reminders.status, ["sending", "sent"]),
+          gte(reminders.createdAt, since),
+        ),
+      );
+    return row?.count ?? 0;
   }
 
   /**

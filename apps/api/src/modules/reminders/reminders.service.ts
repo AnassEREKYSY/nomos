@@ -1,4 +1,13 @@
-import { ConflictException, Inject, Injectable, Logger, UnprocessableEntityException } from "@nestjs/common";
+import {
+  ConflictException,
+  HttpException,
+  HttpStatus,
+  Inject,
+  Injectable,
+  Logger,
+  UnprocessableEntityException,
+} from "@nestjs/common";
+import { safeErrorText } from "../../common/safe-error.js";
 import {
   DEFAULT_REMINDER_STEPS,
   type Invoice,
@@ -20,6 +29,16 @@ import { type Candidate, type ReminderRow, RemindersRepository } from "./reminde
 const STALE_AFTER_MS = 60 * 60 * 1000;
 /** A hand-sent reminder at most this often per invoice, so a double click or an impatient user can't spam a client. */
 const MANUAL_GAP_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Emails a company may send in any 24 hours, all invoices together. Reminders go out under Nomos's sender with a
+ * PDF the user wrote, to addresses the user typed: without a cap, one new account could use Nomos to mass-mail
+ * strangers and burn the sender's reputation for everyone. A real business chasing its late invoices stays far
+ * below; a company younger than a week gets a smaller allowance.
+ */
+export const DAILY_EMAILS = 30;
+export const NEW_COMPANY_DAILY_EMAILS = 5;
+const NEW_COMPANY_MS = 7 * 24 * 60 * 60 * 1000;
 
 const OPEN = new Set(["issued", "partially_paid"]);
 
@@ -121,7 +140,7 @@ export class RemindersService {
       } catch (error) {
         // One company's problem never stops the others.
         result.failed += 1;
-        this.logger.error(`Reminder for invoice ${candidate.invoiceId} failed: ${String(error)}`);
+        this.logger.error(`Reminder for invoice ${candidate.invoiceId} failed: ${safeErrorText(error)}`);
       }
     }
     return result;
@@ -181,11 +200,27 @@ export class RemindersService {
         }
         tone = sentBefore > 0 ? "firm" : "friendly";
       }
+      const ready = this.mailer.ready;
+      if (ready) {
+        const allowance =
+          Date.now() - contacts.companyCreatedAt.getTime() < NEW_COMPANY_MS
+            ? NEW_COMPANY_DAILY_EMAILS
+            : DAILY_EMAILS;
+        const used = await this.repo.emailsSince(tx, scope.companyId, new Date(Date.now() - MANUAL_GAP_MS));
+        if (used >= allowance) {
+          if (manual) {
+            throw new HttpException(
+              `This company has sent its ${allowance} reminder emails for the last 24 hours. Try again later.`,
+              HttpStatus.TOO_MANY_REQUESTS,
+            );
+          }
+          return null; // The hourly scan tries again once the window has moved.
+        }
+      }
       const today = todayIn(contacts.timeZone);
       const daysLate =
         scheduledDaysLate ?? (invoice.dueDate ? Math.max(0, daysBetweenDays(invoice.dueDate, today)) : 0);
       const email = reminderEmail(invoice, tone, daysLate, sentBefore);
-      const ready = this.mailer.ready;
       const id = await this.repo.claim(tx, {
         companyId: scope.companyId,
         invoiceId,
@@ -273,6 +308,5 @@ function daysBetweenDays(from: string, to: string): number {
 
 /** The provider's reason, short, without anything that could hold a credential. */
 function providerMessage(error: unknown): string {
-  const text = error instanceof Error ? error.message : String(error);
-  return text.replace(/\/\/[^@\s]+@/g, "//***@").slice(0, 300);
+  return safeErrorText(error);
 }
