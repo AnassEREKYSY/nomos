@@ -243,7 +243,7 @@ describe.skipIf(!ownerUrl)("reminders (integration)", () => {
     it("never sends the same reminder twice, even when two workers scan at the same moment", async () => {
       const a = await account();
       await turnOn(a);
-      const invoice = await issued(a);
+      await issued(a);
       await Promise.all([scanIn(2), scanIn(2), scanIn(2)]);
       expect(sentTo(a)).toHaveLength(1);
     });
@@ -282,7 +282,7 @@ describe.skipIf(!ownerUrl)("reminders (integration)", () => {
 
     it("sends nothing for a company that hasn't turned reminders on", async () => {
       const a = await account();
-      const invoice = await issued(a);
+      await issued(a);
       await scanIn(30);
       expect(sentTo(a)).toHaveLength(0);
     });
