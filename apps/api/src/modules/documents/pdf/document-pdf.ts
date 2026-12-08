@@ -55,7 +55,8 @@ const LABELS = {
  */
 const FONT_DIR = join(__dirname, "../../../../assets/fonts");
 let fonts: { regular: Buffer; medium: Buffer; bold: Buffer; covers: Set<number> } | null = null;
-function loadFonts() {
+/** Called at startup: a missing or broken font file stops the boot, not the first customer's invoice. */
+export function loadFonts() {
   if (!fonts) {
     const read = (name: string) => readFileSync(join(FONT_DIR, `InstrumentSans-${name}.ttf`));
     const regular = read("Regular");

@@ -27,3 +27,23 @@ export function createRedis(url: string): Redis {
   });
   return client;
 }
+
+/**
+ * Waits for the first connection, at most `timeoutMs`. Called at startup: commands fail fast instead of queueing,
+ * so a server that starts serving before Redis answers would run its first seconds without rate limits.
+ * Resolves false on timeout; the caller decides whether to go on.
+ */
+export function redisReady(client: Redis, timeoutMs: number): Promise<boolean> {
+  if (client.status === "ready") return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      client.off("ready", onReady);
+      resolve(false);
+    }, timeoutMs);
+    const onReady = () => {
+      clearTimeout(timer);
+      resolve(true);
+    };
+    client.once("ready", onReady);
+  });
+}
