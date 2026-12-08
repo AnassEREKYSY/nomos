@@ -75,6 +75,10 @@ GRANT SELECT (company_id, enabled, steps) ON reminder_settings TO nomos_reminder
 --> statement-breakpoint
 GRANT SELECT (id, country_code) ON companies TO nomos_reminders;
 --> statement-breakpoint
+-- The companies policy that applies to every role reads memberships: grant those two columns, so the functions
+-- never depend on how the planner simplifies policies.
+GRANT SELECT (company_id, user_id) ON memberships TO nomos_reminders;
+--> statement-breakpoint
 GRANT SELECT (code, time_zone) ON countries TO nomos_reminders;
 --> statement-breakpoint
 GRANT SELECT (status, created_at), UPDATE (status, error) ON reminders TO nomos_reminders;
@@ -153,6 +157,11 @@ BEGIN
   IF NEW.created_by IS NULL AND OLD.created_by IS NOT NULL
      AND (to_jsonb(NEW) - 'created_by') = (to_jsonb(OLD) - 'created_by') THEN
     RETURN NEW; -- a user account deleted (ON DELETE SET NULL)
+  END IF;
+  -- A send marked failed while it was in fact still running (interrupted, then confirmed): record the truth.
+  IF OLD.status = 'failed' AND NEW.status = 'sent' AND OLD.error LIKE 'Interrupted before%'
+     AND (to_jsonb(NEW) - 'status' - 'error' - 'sent_at') = (to_jsonb(OLD) - 'status' - 'error' - 'sent_at') THEN
+    RETURN NEW;
   END IF;
   IF OLD.status <> 'sending' OR NEW.status NOT IN ('sent', 'failed')
      OR (to_jsonb(NEW) - 'status' - 'error' - 'sent_at') <> (to_jsonb(OLD) - 'status' - 'error' - 'sent_at') THEN
