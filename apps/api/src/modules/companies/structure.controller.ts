@@ -18,6 +18,7 @@ import {
   scheduleLegalFormSchema,
   scheduleVatSchema,
   setActivitySchema,
+  setVatOnDebitsSchema,
 } from "@nomos/shared";
 import { type z } from "zod";
 import { ZodValidationPipe } from "../../common/zod-validation.pipe.js";
@@ -45,6 +46,17 @@ export class StructureController {
   ): Promise<void> {
     ownerOrAdmin(request);
     await this.structure.setActivity(request.user.id, request.companyId, body.activity);
+  }
+
+  @Put("vat-on-debits")
+  @HttpCode(204)
+  async vatOnDebits(
+    @Req() request: CompanyRequest,
+    @Param("companyId") _companyId: string,
+    @Body(new ZodValidationPipe(setVatOnDebitsSchema)) body: z.infer<typeof setVatOnDebitsSchema>,
+  ): Promise<void> {
+    ownerOrAdmin(request);
+    await this.structure.setVatOnDebits(request.user.id, request.companyId, body.enabled);
   }
 
   @Post("vat")

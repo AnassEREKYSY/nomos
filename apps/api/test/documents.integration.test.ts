@@ -8,6 +8,7 @@ import { createApp } from "../src/app.factory.js";
 import { createDatabase } from "../src/database/client.js";
 import { runMigrations } from "../src/database/migrate.js";
 import { seedReferenceData } from "../src/database/seed/seed.js";
+import { validSiren } from "./sirens.js";
 
 /** Quotes, invoices and credit notes end to end, as the restricted role. Needs DATABASE_MIGRATION_URL. */
 const ownerUrl = process.env.DATABASE_MIGRATION_URL;
@@ -83,6 +84,13 @@ describe.skipIf(!ownerUrl)("quotes, invoices and credit notes (integration)", ()
       },
     });
     const companyId = company.json().id as string;
+    // What the invoices bill ("Catégorie de l'opération"): from the company's activity.
+    await app.inject({
+      method: "PUT",
+      url: `/api/v1/companies/${companyId}/structure/activity`,
+      headers: { origin: ORIGIN, cookie },
+      payload: { activity: "services" },
+    });
     const client = await app.inject({
       method: "POST",
       url: `/api/v1/companies/${companyId}/clients`,
@@ -91,6 +99,7 @@ describe.skipIf(!ownerUrl)("quotes, invoices and credit notes (integration)", ()
       payload: {
         kind: "business",
         name: "Atelier Martin",
+        siren: validSiren(accountNumber * 7 + 3),
         addressLine1: "4 quai",
         postalCode: "69001",
         city: "Lyon",
@@ -213,7 +222,7 @@ describe.skipIf(!ownerUrl)("quotes, invoices and credit notes (integration)", ()
       const a = await account();
       const d = await draft(a);
       const res = await call("POST", `/companies/${a.companyId}/invoices/${d.id}/issue`, a);
-      expect(res.statusCode).toBe(200);
+      expect(res.statusCode, res.body).toBe(200);
       const invoice = res.json();
       expect(invoice.number).toBe(`F-${YEAR}-00001`);
       expect(invoice.status).toBe("issued");
@@ -290,7 +299,10 @@ describe.skipIf(!ownerUrl)("quotes, invoices and credit notes (integration)", ()
       });
       const refused = await call("POST", `/companies/${a.companyId}/invoices/${failing.json().id}/issue`, a);
       expect(refused.statusCode).toBe(422);
-      expect(refused.json().issues.map((i: { field: string }) => i.field)).toEqual(["client.address"]);
+      expect(refused.json().issues.map((i: { field: string }) => i.field)).toEqual([
+        "client.address",
+        "client.siren",
+      ]);
 
       const next = await draft(a);
       const issued = await call("POST", `/companies/${a.companyId}/invoices/${next.id}/issue`, a);
@@ -478,6 +490,7 @@ describe.skipIf(!ownerUrl)("quotes, invoices and credit notes (integration)", ()
         await call("POST", `/companies/${a.companyId}/clients`, a, {
           kind: "business",
           name: "Acme",
+          siren: validSiren(accountNumber * 7 + 5),
           addressLine1: "1 rue de la Paix",
           postalCode: "75002",
           city: "Paris",
@@ -596,6 +609,125 @@ describe.skipIf(!ownerUrl)("quotes, invoices and credit notes (integration)", ()
         /cannot be deleted/,
       );
       await owner.end();
+    });
+  });
+
+  describe("mentions in force since 1 September 2026", () => {
+    const issue = async (a: Account, body: Record<string, unknown> = {}) => {
+      const d = await call("POST", `/companies/${a.companyId}/invoices`, a, {
+        clientId: a.clientId,
+        lines: LINES,
+        ...body,
+      });
+      expect(d.statusCode, d.body).toBe(201);
+      return call("POST", `/companies/${a.companyId}/invoices/${d.json().id}/issue`, a);
+    };
+    const keys = (doc: { mentions: { key: string }[] }) => doc.mentions.map((m) => m.key);
+
+    it("prints the category of the operation, from the company's activity or the invoice", async () => {
+      const a = await account();
+      const services = (await issue(a)).json();
+      expect(services.operationCategory).toBe("services");
+      expect(services.mentions[0]).toEqual({
+        key: "operation_category",
+        text: "Catégorie de l'opération : prestation de services",
+      });
+      const mixed = (await issue(a, { operationCategory: "mixed" })).json();
+      expect(mixed.mentions[0].text).toBe(
+        "Catégorie de l'opération : livraison de biens et prestation de services",
+      );
+      // A credit note says what its invoice said.
+      const note = (
+        await call("POST", `/companies/${a.companyId}/invoices/${mixed.id}/credit-notes`, a, {})
+      ).json();
+      const issuedNote = (
+        await call("POST", `/companies/${a.companyId}/invoices/${note.id}/issue`, a)
+      ).json();
+      expect(issuedNote).toMatchObject({ operationCategory: "mixed" });
+      expect(keys(issuedNote)).toContain("operation_category");
+    });
+
+    it("asks for the category when the company hasn't said what it does", async () => {
+      const a = await account();
+      const owner = new Client({ connectionString: ownerUrl });
+      await owner.connect();
+      await owner.query("UPDATE companies SET activity = NULL WHERE id = $1", [a.companyId]);
+      await owner.end();
+      const res = await issue(a);
+      expect(res.statusCode).toBe(422);
+      expect(res.json().issues[0].field).toBe("operationCategory");
+      expect((await issue(a, { operationCategory: "goods" })).statusCode).toBe(200);
+    });
+
+    it("needs the SIREN of a French business client, not of a foreign one or a person", async () => {
+      const a = await account();
+      const client = async (body: Record<string, unknown>) =>
+        (
+          await call("POST", `/companies/${a.companyId}/clients`, a, {
+            addressLine1: "1 rue",
+            postalCode: "1000",
+            city: "Ville",
+            ...body,
+          })
+        ).json().id as string;
+      const french = await client({ kind: "business", name: "Sans SIREN" });
+      const res = await issue({ ...a, clientId: french });
+      expect(res.statusCode).toBe(422);
+      expect(res.json().issues.map((i: { field: string }) => i.field)).toEqual(["client.siren"]);
+      const belgian = await client({ kind: "business", name: "Bruxelles SA", addressCountryCode: "BE" });
+      expect((await issue({ ...a, clientId: belgian })).statusCode).toBe(200);
+      const association = await client({ kind: "business", name: "Association du quartier", noSiren: true });
+      expect((await call("GET", `/companies/${a.companyId}/clients/${association}`, a)).json().noSiren).toBe(
+        true,
+      );
+      expect((await issue({ ...a, clientId: association })).statusCode).toBe(200);
+      const person = await client({ kind: "individual", name: "Jeanne Martin" });
+      expect((await issue({ ...a, clientId: person })).statusCode).toBe(200);
+    });
+
+    it("keeps a delivery address on the draft and freezes it at issue", async () => {
+      const a = await account();
+      const deliveryAddress = {
+        addressLine1: "Entrepôt 7",
+        postalCode: "13002",
+        city: "Marseille",
+        countryCode: "FR",
+      };
+      const res = await issue(a, { operationCategory: "goods", deliveryAddress });
+      expect(res.json()).toMatchObject({ deliveryAddress, operationCategory: "goods" });
+      const pdf = await call("GET", `/companies/${a.companyId}/invoices/${res.json().id}/pdf`, a);
+      expect(pdf.statusCode).toBe(200);
+    });
+
+    it("prints the VAT-on-debits option only when chosen and VAT is charged", async () => {
+      const a = await account();
+      expect(keys((await issue(a)).json())).not.toContain("vat_on_debits");
+      expect(
+        (await call("PUT", `/companies/${a.companyId}/structure/vat-on-debits`, a, { enabled: true }))
+          .statusCode,
+      ).toBe(204);
+      expect((await call("GET", `/companies/${a.companyId}/structure`, a)).json().vatOnDebits).toBe(true);
+      const withOption = (await issue(a)).json();
+      expect(withOption.mentions).toContainEqual({
+        key: "vat_on_debits",
+        text: "Option pour le paiement de la taxe d'après les débits",
+      });
+      // No VAT, nothing to say about when it is paid.
+      const micro = await account("micro");
+      await call("PUT", `/companies/${micro.companyId}/structure/vat-on-debits`, micro, { enabled: true });
+      expect(keys((await issue(micro)).json())).not.toContain("vat_on_debits");
+    });
+
+    it("puts a 'Bon pour accord' box on quotes, frozen when sent", async () => {
+      const a = await account();
+      const draft = (
+        await call("POST", `/companies/${a.companyId}/quotes`, a, { clientId: a.clientId, lines: LINES })
+      ).json();
+      expect(draft.acceptance).toMatchObject({ title: "Bon pour accord" });
+      const sent = (await call("POST", `/companies/${a.companyId}/quotes/${draft.id}/send`, a)).json();
+      expect(sent.acceptance.lines).toContain("Date :");
+      const pdf = await call("GET", `/companies/${a.companyId}/quotes/${sent.id}/pdf`, a);
+      expect(pdf.statusCode).toBe(200);
     });
   });
 

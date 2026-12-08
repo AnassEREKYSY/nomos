@@ -145,6 +145,38 @@ describe("renderDocumentPdf", () => {
     expect(text.indexOf("abonnement-mensuel")).toBeLessThan(text.indexOf("Ligne 2"));
   });
 
+  it("prints the delivery address, the operation category, and the quote's acceptance box", async () => {
+    const delivered = invoice([line(1)], {
+      deliveryAddress: {
+        addressLine1: "Entrepôt 7",
+        postalCode: "13002",
+        city: "Marseille",
+        countryCode: "FR",
+      },
+      mentions: [{ key: "operation_category", text: "Catégorie de l'opération : livraison de biens" }],
+    } as Partial<Doc>);
+    const text = (await pageTexts(await renderDocumentPdf(delivered))).join(" ");
+    expect(text).toContain("Adresse de livraison");
+    expect(text).toContain("Entrepôt 7");
+    expect(text).toContain("13002 Marseille");
+    expect(text).toContain("livraison de biens");
+
+    const quote = {
+      ...invoice([line(1)]),
+      type: "quote",
+      status: "sent",
+      validUntil: "2027-01-06",
+      validityDays: 30,
+      terms: null,
+      sentAt: null,
+      invoiceId: null,
+      acceptance: { title: "Bon pour accord", lines: ["Date :", "Signature et cachet"] },
+    } as unknown as Doc;
+    const quoteText = (await pageTexts(await renderDocumentPdf(quote))).join(" ");
+    expect(quoteText).toContain("Bon pour accord");
+    expect(quoteText).toContain("Signature et cachet");
+  });
+
   it("renders a draft, a credit note and a quote without failing", async () => {
     for (const doc of [
       invoice([line(1)], { status: "draft", number: null, mentions: [] }),

@@ -102,6 +102,25 @@ export function applicableMentions(
     .map((m) => ({ key: m.key, text: m.text }));
 }
 
+export const operationCategories = ["services", "goods", "mixed"] as const;
+export type OperationCategory = (typeof operationCategories)[number];
+
+/** The line an invoice prints about what it bills, when the rules ask for one (France since 1 September 2026). */
+export function operationCategoryMention(
+  labels: { goods: string; services: string; mixed: string } | null,
+  category: OperationCategory | null,
+): { key: string; text: string } | null {
+  return labels && category ? { key: "operation_category", text: labels[category] } : null;
+}
+
+export interface DeliveryAddress {
+  addressLine1: string;
+  addressLine2?: string | null;
+  postalCode: string;
+  city: string;
+  countryCode: string;
+}
+
 /* ------------------------------------------------------------------------------------------------------------
  * Dates
  *
@@ -185,6 +204,19 @@ export const invoiceDraftSchema = z.object({
   paymentTermDays: z.number().int().min(0).max(365).nullable().optional(),
   /** When the goods were delivered or the service done, if not on the issue date (printed when set). */
   serviceDate: isoDay.nullable().optional(),
+  /** What the invoice bills: goods, services or both. Printed where the law asks for it. */
+  operationCategory: z.enum(operationCategories).nullable().optional(),
+  /** Where goods are delivered, when not the client's address. Printed when set. */
+  deliveryAddress: z
+    .object({
+      addressLine1: z.string().trim().min(1, "Enter the street").max(200),
+      addressLine2: z.string().trim().max(200).nullable().optional(),
+      postalCode: z.string().trim().min(1, "Enter the postal code").max(20),
+      city: z.string().trim().min(1, "Enter the city").max(100),
+      countryCode: z.string().regex(/^[A-Z]{2}$/),
+    })
+    .nullable()
+    .optional(),
   notes: optionalNotes,
   lines: z.array(lineInputSchema).max(MAX_LINES, `At most ${MAX_LINES} lines`),
 });
@@ -320,6 +352,8 @@ export interface Invoice extends DocumentBase {
   kind: "standard" | "deposit" | "credit_note";
   status: InvoiceStatus;
   serviceDate: string | null;
+  operationCategory: OperationCategory | null;
+  deliveryAddress: DeliveryAddress | null;
   /** What the client still owes: the total, less issued credit notes and payments. 0 for a credit note. */
   amountDueMinor: number;
   /** Paid more than is owed after credit notes: money to give back to the client. */
@@ -342,6 +376,8 @@ export interface Invoice extends DocumentBase {
 
 export interface Quote extends DocumentBase {
   status: QuoteStatus;
+  /** The box the client signs to accept: frozen when the quote is sent, from the rules of the day. */
+  acceptance: { title: string; lines: string[] } | null;
   version: number;
   validUntil: string | null;
   validityDays: number | null;

@@ -51,6 +51,8 @@ const clientFields = {
     .transform((value) => (value === "" ? null : value))
     .nullable()
     .optional(),
+  /** A French business without a SIREN (some associations): invoices go out without one, on purpose. */
+  noSiren: z.boolean().optional(),
   notes: optionalText(2000),
 };
 
@@ -77,6 +79,7 @@ export interface Client {
   addressCountryCode: string | null;
   vatNumber: string | null;
   siren: string | null;
+  noSiren: boolean;
   notes: string | null;
   archived: boolean;
   createdAt: string;

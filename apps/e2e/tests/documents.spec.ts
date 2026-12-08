@@ -195,3 +195,50 @@ test("says which line is wrong, next to it, and tells screen readers", async ({ 
     timeout: 5_000,
   });
 });
+
+test("an invoice says what it bills and where goods go; a quote carries the 'Bon pour accord' box", async ({
+  page,
+  baseURL,
+}) => {
+  const companyId = await signUpWithCompany(page, baseURL, { activity: "sales" });
+  await completeProfile(page, baseURL, companyId);
+  await addClient(page, baseURL, companyId, "Atelier Martin");
+  const headers = { origin: new URL(baseURL ?? "http://localhost:3000").origin };
+  const clientId = (
+    (await (await page.request.get(`/api/v1/companies/${companyId}/clients`)).json()) as {
+      items: { id: string }[];
+    }
+  ).items[0]?.id;
+
+  const draft = await page.request.post(`/api/v1/companies/${companyId}/invoices`, {
+    headers,
+    data: {
+      clientId,
+      lines: [{ description: "Chairs", quantity: "4", unitPriceMinor: 12_000, vatRateBp: 2000 }],
+    },
+  });
+  const id = ((await draft.json()) as { id: string }).id;
+  await page.goto(`/invoices/${id}`);
+  // From the company's activity: goods.
+  await expect(page.getByLabel("What this invoice bills")).toHaveValue("goods");
+  const preview = page.getByLabel("Document preview");
+  await expect(preview).toContainText("Catégorie de l'opération : livraison de biens");
+  await page.getByLabel("What this invoice bills").selectOption("mixed");
+  await expect(preview).toContainText("livraison de biens et prestation de services");
+  await page.getByLabel("Goods delivered to another address than the client’s").check();
+  await page.getByLabel("Street").fill("Entrepôt 7");
+  await page.getByLabel("Postal code").fill("13002");
+  await page.getByLabel("City").fill("Marseille");
+  await expect(preview).toContainText("Adresse de livraison");
+  await expect(preview).toContainText("13002 Marseille");
+
+  const quote = await page.request.post(`/api/v1/companies/${companyId}/quotes`, {
+    headers,
+    data: {
+      clientId,
+      lines: [{ description: "Table", quantity: "1", unitPriceMinor: 50_000, vatRateBp: 2000 }],
+    },
+  });
+  await page.goto(`/quotes/${((await quote.json()) as { id: string }).id}`);
+  await expect(page.getByLabel("Document preview")).toContainText("Bon pour accord");
+});

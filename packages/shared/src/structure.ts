@@ -15,6 +15,9 @@ export type CompanyActivity = z.infer<typeof companyActivitySchema>;
 
 export const setActivitySchema = z.object({ activity: companyActivitySchema });
 
+/** "Option pour le paiement de la taxe d'après les débits": VAT paid on invoicing, printed on invoices. */
+export const setVatOnDebitsSchema = z.object({ enabled: z.boolean() });
+
 export const scheduleVatSchema = z.object({
   from: isoDay,
   /** Products and draft lines still at 0 % get the country's standard rate, so the next invoice isn't at 0 %. */
@@ -59,6 +62,8 @@ export interface CompanyStructure {
   legalFormOptions: LegalFormOption[];
   /** The earliest date a change can take effect: today, or later than the last document issued. */
   earliestFrom: string;
+  /** VAT paid on invoicing rather than on payment: the invoices say so while VAT is charged. */
+  vatOnDebits: boolean;
   /** Whether the company details carry a VAT number: required once VAT is charged. */
   hasVatNumber: boolean;
   /** Products still at 0 %: they would put 0 % VAT on the next invoices. */

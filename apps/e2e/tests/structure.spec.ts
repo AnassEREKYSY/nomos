@@ -8,7 +8,7 @@ test("past the higher VAT threshold, home says so and the structure page switche
 }) => {
   const noErrors = failOnConsoleErrors(page);
   const headers = { origin: new URL(baseURL ?? "http://localhost:3000").origin };
-  const companyId = await signUpWithCompany(page, baseURL, { legalFormCode: "micro" });
+  const companyId = await signUpWithCompany(page, baseURL, { legalFormCode: "micro", activity: null });
   await completeProfile(page, baseURL, companyId);
   const clientId = await addClient(page, baseURL, companyId, "Atelier Martin");
 

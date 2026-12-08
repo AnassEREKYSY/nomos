@@ -1,4 +1,12 @@
-import { addClient, completeProfile, expect, failOnConsoleErrors, signUpWithCompany, test } from "./support";
+import {
+  addClient,
+  completeProfile,
+  expect,
+  failOnConsoleErrors,
+  randomSiren,
+  signUpWithCompany,
+  test,
+} from "./support";
 import type { Page } from "@playwright/test";
 
 /** Issues a 600 € invoice (500 € + VAT) for the given client, through the screens. */
@@ -133,6 +141,7 @@ test("sends a reminder by hand and shows what happened to it", async ({ page, ba
     data: {
       kind: "business",
       name: "Café Odéon",
+      siren: randomSiren(),
       email: "hello@cafe-odeon.fr",
       addressLine1: "4 quai",
       postalCode: "69001",

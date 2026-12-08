@@ -8,6 +8,7 @@ import { createApp } from "../src/app.factory.js";
 import { createDatabase } from "../src/database/client.js";
 import { runMigrations } from "../src/database/migrate.js";
 import { seedReferenceData } from "../src/database/seed/seed.js";
+import { validSiren } from "./sirens.js";
 import { Mailer, type OutgoingEmail } from "../src/common/mail/mailer.js";
 import { RemindersService } from "../src/modules/reminders/reminders.service.js";
 
@@ -99,6 +100,13 @@ describe.skipIf(!ownerUrl)("reminders (integration)", () => {
       },
     });
     const companyId = company.json().id as string;
+    // What the invoices bill ("Catégorie de l'opération"): from the company's activity.
+    await app.inject({
+      method: "PUT",
+      url: `/api/v1/companies/${companyId}/structure/activity`,
+      headers: { origin: ORIGIN, cookie },
+      payload: { activity: "services" },
+    });
     const client = await app.inject({
       method: "POST",
       url: `/api/v1/companies/${companyId}/clients`,
@@ -107,6 +115,7 @@ describe.skipIf(!ownerUrl)("reminders (integration)", () => {
       payload: {
         kind: "business",
         name: "Atelier Martin",
+        siren: validSiren(accountNumber * 7 + 3),
         addressLine1: "4 quai",
         postalCode: "69001",
         city: "Lyon",

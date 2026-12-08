@@ -8,6 +8,7 @@ import { createApp } from "../src/app.factory.js";
 import { createDatabase } from "../src/database/client.js";
 import { runMigrations } from "../src/database/migrate.js";
 import { seedReferenceData } from "../src/database/seed/seed.js";
+import { validSiren } from "./sirens.js";
 
 /** Changing the structure on the same SIREN: VAT from a date, another legal form from a date, the ceilings. */
 const ownerUrl = process.env.DATABASE_MIGRATION_URL;
@@ -96,6 +97,7 @@ describe.skipIf(!ownerUrl)("business structure (integration)", () => {
       payload: {
         kind: "business",
         name: "Atelier Martin",
+        siren: validSiren(accountNumber * 7 + 3),
         addressLine1: "4 quai",
         postalCode: "69001",
         city: "Lyon",
@@ -110,6 +112,7 @@ describe.skipIf(!ownerUrl)("business structure (integration)", () => {
     const draft = await call("POST", `/companies/${a.companyId}/invoices`, a, {
       clientId: a.clientId,
       lines,
+      operationCategory: "services",
     });
     expect(draft.statusCode, draft.body).toBe(201);
     const issued = await call("POST", `/companies/${a.companyId}/invoices/${draft.json().id}/issue`, a);

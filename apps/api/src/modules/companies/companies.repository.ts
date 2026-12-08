@@ -28,6 +28,7 @@ export interface CompanyRecord {
   currency: string;
   timeZone: string;
   vatLiableFrom: string | null;
+  vatOnDebits: boolean;
 }
 
 /**
@@ -230,6 +231,7 @@ export class CompaniesRepository {
           currency: companies.currency,
           timeZone: countries.timeZone,
           vatLiableFrom: companies.vatLiableFrom,
+          vatOnDebits: companies.vatOnDebits,
         })
         .from(companies)
         .innerJoin(countries, eq(countries.code, companies.countryCode))

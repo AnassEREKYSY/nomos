@@ -21,6 +21,7 @@ import {
   addDays,
   computeTotals,
   formatDocumentNumber,
+  operationCategoryMention,
   sequencePeriodKey,
   todayIn,
 } from "@nomos/shared";
@@ -36,6 +37,7 @@ import {
   assertIssuable,
   clientParty,
   companyParty,
+  defaultOperationCategory,
   mentionsFor,
 } from "./document-context.js";
 import { type InvoiceRow, InvoicesRepository, type PaymentRow } from "./invoices.repository.js";
@@ -113,6 +115,8 @@ export class InvoicesService {
         currency: company.currency,
         paymentTermDays: input.paymentTermDays ?? null,
         serviceDate: input.serviceDate ?? null,
+        operationCategory: input.operationCategory ?? defaultOperationCategory(company),
+        deliveryAddress: input.deliveryAddress ?? null,
         notes: input.notes ?? null,
         subtotalMinor: totals.subtotalMinor,
         vatMinor: totals.vatMinor,
@@ -154,6 +158,8 @@ export class InvoicesService {
         clientId: input.clientId,
         paymentTermDays: isCredit ? null : (input.paymentTermDays ?? null),
         serviceDate: isCredit ? null : (input.serviceDate ?? null),
+        operationCategory: isCredit ? current.operationCategory : (input.operationCategory ?? null),
+        deliveryAddress: isCredit ? current.deliveryAddress : (input.deliveryAddress ?? null),
         version: sql`${invoices.version} + 1`,
         notes: input.notes ?? null,
         subtotalMinor: totals.subtotalMinor,
@@ -204,7 +210,12 @@ export class InvoicesService {
         remaining = await this.remainingToCredit(tx, scope, original);
       } else {
         assertTerm(rules, draft.paymentTermDays);
+        if (rules.documents.operationCategories && !draft.operationCategory) {
+          unprocessable("operationCategory", "Say whether this invoice bills services, goods or both");
+        }
       }
+      const category = isCredit ? (original?.operationCategory ?? null) : draft.operationCategory;
+      const categoryMention = operationCategoryMention(rules.documents.operationCategories, category);
       const term = isCredit ? 0 : (draft.paymentTermDays ?? rules.payment.defaultTermDays);
       const priced = priceLines(lines, vatCharged);
       const totals = remaining ? creditable(priced.totals, remaining) : priced.totals;
@@ -236,7 +247,9 @@ export class InvoicesService {
         companySnapshot: { ...companyParty(company) },
         // A credit note names the client exactly as its invoice did.
         clientSnapshot: original?.clientSnapshot ?? { ...clientParty(client) },
-        mentions: mentionsFor(rules, kind, client),
+        operationCategory: category,
+        deliveryAddress: isCredit ? (original?.deliveryAddress ?? null) : draft.deliveryAddress,
+        mentions: [...(categoryMention ? [categoryMention] : []), ...mentionsFor(rules, kind, client)],
       });
       await this.invoices.audit(tx, {
         companyId: scope.companyId,
@@ -397,6 +410,8 @@ export class InvoicesService {
         kind: "credit_note",
         creditedInvoiceId: original.id,
         currency: original.currency,
+        operationCategory: original.operationCategory,
+        deliveryAddress: original.deliveryAddress,
         notes: input.notes ?? null,
         subtotalMinor: totals.subtotalMinor,
         vatMinor: totals.vatMinor,
@@ -505,6 +520,8 @@ export class InvoicesService {
       issueDate: row.issueDate,
       dueDate: row.dueDate,
       serviceDate: row.serviceDate,
+      operationCategory: row.operationCategory,
+      deliveryAddress: row.deliveryAddress,
       paymentTermDays: row.paymentTermDays,
       currency: row.currency,
       subtotalMinor: row.subtotalMinor,

@@ -29,6 +29,7 @@ function toClient(row: Row): Client {
     addressCountryCode: row.addressCountryCode,
     vatNumber: row.vatNumber,
     siren: row.identifiers.siren ?? null,
+    noSiren: Boolean(row.identifiers.noSiren),
     notes: row.notes,
     archived: row.archivedAt !== null,
     createdAt: row.createdAt.toISOString(),
@@ -38,12 +39,14 @@ function toClient(row: Row): Client {
 
 /** Maps the API's fields to columns. `siren` lives in the identifiers JSON, next to future country identifiers. */
 function toColumns(input: UpdateClientInput, current?: Row) {
-  const { siren, ...rest } = input;
+  const { siren, noSiren, ...rest } = input;
   const columns: Partial<typeof clients.$inferInsert> = { ...rest };
-  if (siren !== undefined) {
+  if (siren !== undefined || noSiren !== undefined) {
     const identifiers = { ...(current?.identifiers ?? {}) };
     if (siren === null) delete identifiers.siren;
-    else identifiers.siren = siren;
+    else if (siren !== undefined) identifiers.siren = siren;
+    if (noSiren === true && !identifiers.siren) identifiers.noSiren = "1";
+    else if (noSiren !== undefined || identifiers.siren) delete identifiers.noSiren;
     columns.identifiers = identifiers;
   }
   return columns;

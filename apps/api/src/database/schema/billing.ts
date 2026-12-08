@@ -144,6 +144,8 @@ export const quotes = pgTable(
     validUntil: date("valid_until"),
     /** Chosen on the draft; validUntil is computed from it when the quote is sent. */
     validityDays: smallint("validity_days"),
+    /** The acceptance box printed on the quote ("Bon pour accord"), frozen when the quote is sent. */
+    acceptance: jsonb("acceptance").$type<{ title: string; lines: string[] }>(),
     currency: char("currency", { length: 3 }).notNull(),
     ...totals,
     notes: text("notes"),
@@ -194,6 +196,16 @@ export const invoices = pgTable(
     dueDate: date("due_date"),
     /** Delivery or service date, printed when it differs from the issue date. */
     serviceDate: date("service_date"),
+    /** What the invoice bills: "services", "goods" or "mixed". Printed where the rules ask for it. */
+    operationCategory: text("operation_category").$type<"services" | "goods" | "mixed">(),
+    /** Where goods are delivered, when not the client's address. */
+    deliveryAddress: jsonb("delivery_address").$type<{
+      addressLine1: string;
+      addressLine2?: string | null;
+      postalCode: string;
+      city: string;
+      countryCode: string;
+    }>(),
     /** Bumped on every draft save: the If-Match token, so a stale save is refused even within one millisecond. */
     version: integer("version").notNull().default(1),
     /** Chosen on the draft; dueDate is computed from it when the invoice is issued. */

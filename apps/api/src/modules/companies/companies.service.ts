@@ -59,6 +59,7 @@ export class CompaniesService {
         countryCode: company.countryCode,
         legalFormId: row.legalFormId,
         vatLiable: isVatLiable(company.vatLiableFrom, today),
+        vatOnDebits: company.vatOnDebits,
       },
       today,
     );
@@ -173,6 +174,7 @@ export class CompaniesService {
       countryCode: company.countryCode,
       legalFormId: company.legalFormId,
       vatLiable: isVatLiable(company.vatLiableFrom, today),
+      vatOnDebits: company.vatOnDebits,
     };
     return (await this.rules.forCompany(regime, today)).rules;
   }

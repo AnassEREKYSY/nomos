@@ -27,6 +27,7 @@ interface Draft {
   kind: ClientKind;
   name: string;
   siren: string;
+  noSiren: boolean;
   vatNumber: string;
   email: string;
   phone: string;
@@ -43,6 +44,7 @@ function toDraft(client: Client | null, country: string): Draft {
     kind: client?.kind ?? "business",
     name: client?.name ?? "",
     siren: client?.siren ?? "",
+    noSiren: client?.noSiren ?? false,
     vatNumber: client?.vatNumber ?? "",
     email: client?.email ?? "",
     phone: client?.phone ?? "",
@@ -140,7 +142,8 @@ export function ClientPanel({
     // Only a French business has a SIREN field on screen: anything else sends it empty, never a hidden value.
     const body: CreateClientInput = {
       ...draft,
-      siren: frenchBusiness ? draft.siren : "",
+      siren: frenchBusiness && !draft.noSiren ? draft.siren : "",
+      noSiren: frenchBusiness && draft.noSiren,
       addressCountryCode: draft.addressCountryCode || null,
       vatNumber: isBusiness ? draft.vatNumber : "",
     };
@@ -249,7 +252,7 @@ export function ClientPanel({
                     {lookup.message}
                   </span>
                 ) : (
-                  "Optional · fills in the name and address"
+                  "On invoices since September 2026 · fills in the name and address"
                 )
               }
             />
@@ -261,6 +264,16 @@ export function ClientPanel({
               {lookup.state === "loading" ? "Looking…" : "Fill in"}
             </Button>
           </div>
+        ) : null}
+        {frenchBusiness ? (
+          <label className={styles.noSiren}>
+            <input
+              type="checkbox"
+              checked={draft.noSiren}
+              onChange={(event) => setDraft((current) => ({ ...current, noSiren: event.target.checked }))}
+            />
+            <span>This business has no SIREN (some associations, for instance)</span>
+          </label>
         ) : null}
 
         <Field

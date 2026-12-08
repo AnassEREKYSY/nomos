@@ -1,5 +1,11 @@
 import { Injectable, NotFoundException, UnprocessableEntityException } from "@nestjs/common";
-import { type DocumentParty, type ResolvedRules, applicableMentions, todayIn } from "@nomos/shared";
+import {
+  type DocumentParty,
+  type OperationCategory,
+  type ResolvedRules,
+  applicableMentions,
+  todayIn,
+} from "@nomos/shared";
 import { and, eq } from "drizzle-orm";
 import { type Transaction } from "../../database/client.js";
 import { clients, companies, countries, legalForms } from "../../database/schema/index.js";
@@ -73,6 +79,11 @@ export function mentionsFor(rules: ResolvedRules, kind: DocumentKind, client: Cl
   return applicableMentions(rules.mentions, kind, client.kind);
 }
 
+/** The category an invoice starts with: what the company said it mostly does. */
+export function defaultOperationCategory(company: CompanyRow): OperationCategory | null {
+  return company.activity === "sales" ? "goods" : company.activity === "services" ? "services" : null;
+}
+
 const COMPANY_FIELD_LABELS: Record<string, string> = {
   siren: "SIREN",
   rcsCity: "RCS city",
@@ -96,6 +107,11 @@ export function assertIssuable(
     if (field === "name") return Boolean("legalName" in row ? row.legalName : row.name);
     if (field === "vatNumber") return Boolean(row.vatNumber);
     if (field === "shareCapital") return "shareCapitalMinor" in row && row.shareCapitalMinor !== null;
+    // A national register number (SIREN…) is only asked of a client established in the company's country.
+    if (!("legalName" in row) && row.addressCountryCode && row.addressCountryCode !== company.countryCode)
+      return true;
+    // A French business the user marked as having no SIREN (some associations) goes out without one.
+    if (field === "siren" && row.identifiers.noSiren) return true;
     return Boolean(row.identifiers[field]);
   };
   const issues = [

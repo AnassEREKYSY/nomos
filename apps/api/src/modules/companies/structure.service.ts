@@ -84,10 +84,17 @@ export class StructureService {
           .map(option),
         earliestFrom: today,
         hasVatNumber: Boolean(company.vatNumber),
+        vatOnDebits: company.vatOnDebits,
         productsWithoutVat: withoutVat?.count ?? 0,
         history: await this.history(tx, companyId),
       };
     });
+  }
+
+  async setVatOnDebits(userId: string, companyId: string, enabled: boolean): Promise<void> {
+    await withTenant(this.database.db, { companyId, userId }, (tx) =>
+      tx.update(companies).set({ vatOnDebits: enabled }).where(eq(companies.id, companyId)),
+    );
   }
 
   async setActivity(userId: string, companyId: string, activity: CompanyActivity): Promise<void> {
@@ -212,6 +219,7 @@ export class StructureService {
         vatLiableFrom: companies.vatLiableFrom,
         activity: companies.activity,
         vatNumber: companies.vatNumber,
+        vatOnDebits: companies.vatOnDebits,
         timeZone: countries.timeZone,
       })
       .from(companies)

@@ -18,6 +18,8 @@ export interface CompanyRegime {
   countryCode: string;
   legalFormId: string;
   vatLiable: boolean;
+  /** The company pays VAT on invoicing ("option pour les débits"): its mention prints while VAT is charged. */
+  vatOnDebits?: boolean;
 }
 
 /**
@@ -31,6 +33,7 @@ export function effectiveRegime(
     nextLegalFormId: string | null;
     nextLegalFormFrom: string | null;
     vatLiableFrom: string | null;
+    vatOnDebits?: boolean;
   },
   day: string,
 ): CompanyRegime {
@@ -42,6 +45,7 @@ export function effectiveRegime(
     countryCode: company.countryCode,
     legalFormId: moved ? (company.nextLegalFormId as string) : company.legalFormId,
     vatLiable: company.vatLiableFrom !== null && company.vatLiableFrom <= day,
+    vatOnDebits: company.vatOnDebits ?? false,
   };
 }
 
@@ -68,9 +72,13 @@ export class RulesService {
   /** The rules a company applies on a day (an ISO day of its country), VAT liability included. */
   async forCompany(regime: CompanyRegime, day: string): Promise<RulesInForce> {
     const inForce = await this.inForce(regime.countryCode, regime.legalFormId, new Date(`${day}T12:00:00Z`));
-    return regime.vatLiable
-      ? { ...inForce, rules: withVatLiability(inForce.rules, inForce.country) }
-      : inForce;
+    const rules = regime.vatLiable ? withVatLiability(inForce.rules, inForce.country) : inForce.rules;
+    // A mention that depends on the company's own choice prints only when that choice holds.
+    const onDebits = Boolean(regime.vatOnDebits) && rules.vat.charged;
+    return {
+      ...inForce,
+      rules: { ...rules, mentions: rules.mentions.filter((m) => m.when !== "vat_on_debits" || onDebits) },
+    };
   }
 
   private async load(countryCode: string, legalFormId: string, day: string): Promise<RulesInForce> {
