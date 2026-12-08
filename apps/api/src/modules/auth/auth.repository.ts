@@ -1,9 +1,9 @@
 import { Inject, Injectable } from "@nestjs/common";
 import { type SessionUser } from "@nomos/shared";
-import { and, eq, gt, isNull, lt, sql } from "drizzle-orm";
-import { type DatabaseHandle } from "../../database/client.js";
+import { and, eq, gt, gte, isNull, lt, sql } from "drizzle-orm";
+import { type Database, type DatabaseHandle, type Transaction } from "../../database/client.js";
 import { DATABASE } from "../../database/database.module.js";
-import { sessions, users } from "../../database/schema/index.js";
+import { emailTokens, sessions, users } from "../../database/schema/index.js";
 
 export interface LoginFacts {
   userId: string;
@@ -36,7 +36,8 @@ export class AuthRepository {
       .values({ email, passwordHash, fullName })
       .onConflictDoNothing({ target: users.email })
       .returning({ id: users.id, email: users.email, fullName: users.fullName });
-    return rows[0] ?? null;
+    const row = rows[0];
+    return row ? { ...row, emailVerified: false } : null;
   }
 
   async findLoginFacts(email: string): Promise<LoginFacts | null> {
@@ -94,7 +95,12 @@ export class AuthRepository {
 
   async findActiveSession(tokenHash: string, idleDays: number): Promise<SessionUser | null> {
     const rows = await this.db
-      .select({ id: users.id, email: users.email, fullName: users.fullName })
+      .select({
+        id: users.id,
+        email: users.email,
+        fullName: users.fullName,
+        emailVerifiedAt: users.emailVerifiedAt,
+      })
       .from(sessions)
       .innerJoin(users, eq(users.id, sessions.userId))
       .where(
@@ -107,7 +113,97 @@ export class AuthRepository {
         ),
       )
       .limit(1);
-    return rows[0] ?? null;
+    const row = rows[0];
+    return row
+      ? { id: row.id, email: row.email, fullName: row.fullName, emailVerified: row.emailVerifiedAt !== null }
+      : null;
+  }
+
+  async userContact(
+    userId: string,
+    db: Database | Transaction = this.db,
+  ): Promise<{ email: string; fullName: string; emailVerified: boolean } | null> {
+    const [row] = await db
+      .select({ email: users.email, fullName: users.fullName, emailVerifiedAt: users.emailVerifiedAt })
+      .from(users)
+      .where(eq(users.id, userId));
+    return row
+      ? { email: row.email, fullName: row.fullName, emailVerified: row.emailVerifiedAt !== null }
+      : null;
+  }
+
+  async createEmailToken(
+    token: {
+      userId: string;
+      purpose: "verify" | "unlock";
+      email: string;
+      tokenHash: string;
+      expiresAt: Date;
+    },
+    db: Database | Transaction = this.db,
+  ): Promise<void> {
+    await db.insert(emailTokens).values(token);
+  }
+
+  async emailTokensSince(
+    userId: string,
+    purpose: "verify" | "unlock",
+    since: Date,
+    db: Database | Transaction = this.db,
+  ): Promise<number> {
+    const [row] = await db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(emailTokens)
+      .where(
+        and(
+          eq(emailTokens.userId, userId),
+          eq(emailTokens.purpose, purpose),
+          gte(emailTokens.createdAt, since),
+        ),
+      );
+    return row?.count ?? 0;
+  }
+
+  /**
+   * Uses a token once, in one statement: two clicks at the same moment can't both succeed. The account must still
+   * have the address the link was sent to.
+   */
+  async useEmailToken(purpose: "verify" | "unlock", tokenHash: string): Promise<string | null> {
+    const rows = await this.db
+      .update(emailTokens)
+      .set({ usedAt: new Date() })
+      .where(
+        and(
+          eq(emailTokens.tokenHash, tokenHash),
+          eq(emailTokens.purpose, purpose),
+          isNull(emailTokens.usedAt),
+          gt(emailTokens.expiresAt, sql`now()`),
+          sql`${emailTokens.email} = (SELECT ${users.email} FROM ${users} WHERE ${users.id} = ${emailTokens.userId})`,
+        ),
+      )
+      .returning({ userId: emailTokens.userId });
+    return rows[0]?.userId ?? null;
+  }
+
+  /** Serialises verification requests of one user until the transaction ends, so the hourly limit is exact. */
+  async withUserLock<T>(userId: string, work: (tx: Transaction) => Promise<T>): Promise<T> {
+    // Everything inside runs on this one connection: borrowing more while holding the lock could exhaust the
+    // pool under parallel requests and stall every other request.
+    return this.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`verify:${userId}`}, 0))`);
+      return work(tx);
+    });
+  }
+
+  async markEmailVerified(userId: string): Promise<void> {
+    await this.db
+      .update(users)
+      .set({ emailVerifiedAt: sql`coalesce(${users.emailVerifiedAt}, now())` })
+      .where(eq(users.id, userId));
+  }
+
+  async unlockAccount(userId: string): Promise<void> {
+    await this.db.update(users).set({ failedLoginCount: 0, lockedUntil: null }).where(eq(users.id, userId));
   }
 
   /**

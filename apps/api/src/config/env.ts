@@ -41,6 +41,8 @@ const trustProxy = z
     "must be false, a hop count, or a comma-separated list of IPs/CIDRs",
   );
 
+const emptyToUndefined = (value: unknown) => (value === "" ? undefined : value);
+
 const envSchema = z
   .object({
     NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
@@ -59,9 +61,10 @@ const envSchema = z
      * Email provider for reminders, as an SMTP URL (smtps://user:password@host:465). Any provider works; Brevo has
      * a free plan. Without it, reminders are kept as "not sent" with a reason, never reported as sent.
      */
-    SMTP_URL: z.url().optional(),
+    // An empty value means "not set": Docker Compose passes an unset variable from the server's .env that way.
+    SMTP_URL: z.preprocess(emptyToUndefined, z.url().optional()),
     /** The sender address, on a domain the provider has verified. Shown as "Company via Nomos". */
-    MAIL_FROM: z.email("must be an email address").optional(),
+    MAIL_FROM: z.preprocess(emptyToUndefined, z.email("must be an email address").optional()),
     /** When the worker looks for invoices to chase (cron, UTC). Default: five past every hour. */
     REMINDER_SCAN_CRON: z.string().default("5 * * * *"),
   })

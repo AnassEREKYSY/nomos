@@ -135,15 +135,21 @@ Security is layered so that one mistake does not expose data.
 - **Register lookups:** 20 a minute per session and 50 a day per account. Signing in again gives a new session,
   not a new allowance.
 
-### Accepted for launch, to fix when email verification lands
+### Email links
 
-- Sign-up answers 409 when an email already has an account, so it confirms which emails are registered. Limited to
-  5 attempts a minute per address. The fix (the same answer either way, plus an email to the owner) needs email
-  verification.
-- Five wrong passwords lock an account for 15 minutes, whoever sends them. Someone who knows an email can keep that
-  account locked. The fix is an unlock link by email, or growing delays per account and address instead of a lock.
-- Reminder emails stay off in production until accounts have verified emails: the deploy does not pass `SMTP_URL`
-  to the worker yet.
+Verification and unlock links are single-use tokens, 256 bits, stored only as their SHA-256. A link is used in one
+statement, so two clicks can't both succeed. Links last 24 hours (verify) and 1 hour (unlock). The page a link opens
+uses the token only when the person clicks, so mail scanners that open every link can't spend it.
+
+- At sign-up, a verification email goes out without holding the answer. A user can ask for 3 an hour in all.
+- When an account locks after 5 wrong passwords, the owner gets an unlock link. The email is sent in the background,
+  so the answer takes the same time as any other failed sign-in.
+- Reminder emails go out only for companies whose owner has confirmed their email, and their reply-to is that
+  confirmed address, never an address typed into a form.
+
+Still accepted: sign-up answers 409 when an email is taken. Hiding it means not signing in at sign-up (the session
+would come with the confirmation link), which would lock everyone out on a server without email. It is limited to
+5 attempts a minute per address.
 
 ## Money, numbers and dates
 

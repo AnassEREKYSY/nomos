@@ -8,8 +8,10 @@ import {
   companies,
   countries,
   invoices,
+  memberships,
   reminderSettings,
   reminders,
+  users,
 } from "../../database/schema/index.js";
 
 export type ReminderRow = typeof reminders.$inferSelect;
@@ -92,9 +94,17 @@ export class RemindersRepository {
       .from(companies)
       .innerJoin(countries, eq(countries.code, companies.countryCode))
       .where(eq(companies.id, companyId));
+    // The owner's own address, once confirmed: the only reply-to Nomos will put on a reminder.
+    const [owner] = await tx
+      .select({ email: users.email, verifiedAt: users.emailVerifiedAt })
+      .from(memberships)
+      .innerJoin(users, eq(users.id, memberships.userId))
+      .where(and(eq(memberships.companyId, companyId), eq(memberships.role, "owner")))
+      .limit(1);
     return {
       clientEmail: client?.email?.trim() || null,
       companyEmail: company?.email?.trim() || null,
+      ownerVerifiedEmail: owner?.verifiedAt ? owner.email : null,
       timeZone: company?.timeZone ?? "UTC",
       companyCreatedAt: company?.createdAt ?? new Date(),
     };

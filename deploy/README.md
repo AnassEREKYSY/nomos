@@ -72,6 +72,32 @@ docker compose -f docker-compose.prod.yml logs -f nomos-api worker
 
 Images are private, so a manual deploy of a commit not yet pulled needs `docker login ghcr.io` first.
 
+## Turn on email (once, optional)
+
+Without email, Nomos works but sends nothing: no verification links, no unlock links, no reminders. To turn it on:
+
+1. Create the provider account and an SMTP key. Brevo's free plan sends 300 emails a day. Verify the sender address, or better the whole domain, so the emails don't land in spam.
+2. On the server, add two lines to `~/nomos/.env`, with `@` in the login written as `%40`:
+
+   ```bash
+   nano ~/nomos/.env
+   # SMTP_URL=smtp://LOGIN:SMTP_KEY@smtp-relay.brevo.com:587
+   # MAIL_FROM=factures@anasserekysy.com
+   ```
+
+3. Restart the API and the worker so they read it:
+
+   ```bash
+   cd ~/nomos && docker compose -f docker-compose.prod.yml up -d nomos-api worker
+   ```
+
+The key stays on the server: it is never in GitHub. From then on:
+
+- new accounts get a confirmation link;
+- existing accounts see a banner to confirm theirs;
+- locked accounts get an unlock link;
+- reminders go out only for companies whose owner has confirmed their email, at most 30 a day per company (5 in its first week).
+
 ## Pin the server's SSH key (once, recommended)
 
 Without it, each deploy trusts whatever answers at the server's address.

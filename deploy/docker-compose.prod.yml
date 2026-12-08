@@ -18,6 +18,10 @@ x-api-env: &api-env
   REDIS_URL: ${NOMOS_REDIS_URL:?}
   # The `web` network's subnet: the reverse proxy is the only one there that sends Nomos requests.
   TRUST_PROXY: ${NOMOS_TRUST_PROXY:?}
+  # Email (verification links, unlock links, reminders): optional, set in the server's .env (README.md).
+  # Empty means no email is sent, and the app says so.
+  SMTP_URL: ${SMTP_URL:-}
+  MAIL_FROM: ${MAIL_FROM:-}
 
 # No privilege escalation and no Linux capabilities for Nomos's own processes: they listen above port 1024 as the
 # unprivileged `node` user and need neither.
@@ -130,8 +134,6 @@ services:
     environment:
       <<: *api-env
       DATABASE_URL: ${NOMOS_WORKER_DATABASE_URL:?}
-      # Reminder emails stay off until accounts have verified emails (docs/architecture.md, "Accepted for
-      # launch"). Then SMTP_URL and MAIL_FROM go here, from the server's .env.
     stop_grace_period: 60s
     depends_on:
       migrate:

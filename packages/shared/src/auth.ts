@@ -36,4 +36,21 @@ export interface SessionUser {
   id: string;
   email: string;
   fullName: string;
+  /** Set once the user clicked the link sent to their address. Needed before Nomos emails anyone for them. */
+  emailVerified: boolean;
 }
+
+/** What GET /auth/me answers: the user, and whether this server can send email at all. */
+export interface Me {
+  user: SessionUser;
+  emailEnabled: boolean;
+}
+
+/** A single-use link's token, as it arrives from the email. */
+export const emailTokenSchema = z.object({
+  token: z
+    .string()
+    .trim()
+    .regex(/^[A-Za-z0-9_-]{43}$/, "This link isn't valid"),
+});
+export type EmailTokenInput = z.infer<typeof emailTokenSchema>;
