@@ -713,6 +713,19 @@ describe.skipIf(!ownerUrl)("quotes, invoices and credit notes (integration)", ()
         }),
       ]);
       expect((await reverse(paid.payments[0].id, { reason: "Again" })).statusCode).toBe(409);
+      // The stored amount paid is always the sum of the payment rows, reversals included.
+      const owner = new Client({ connectionString: ownerUrl });
+      await owner.connect();
+      try {
+        const { rows } = await owner.query(
+          `SELECT i.amount_paid_minor AS stored, coalesce(sum(p.amount_minor), 0) AS summed
+           FROM invoices i LEFT JOIN payments p ON p.invoice_id = i.id WHERE i.id = $1 GROUP BY i.id`,
+          [invoice.id],
+        );
+        expect(Number(rows[0].stored)).toBe(Number(rows[0].summed));
+      } finally {
+        await owner.end();
+      }
     });
 
     it("never deletes or edits a payment, even for the database owner", async () => {
