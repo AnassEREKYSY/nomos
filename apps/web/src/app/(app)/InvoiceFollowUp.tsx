@@ -115,13 +115,19 @@ export function InvoiceFollowUp({
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === 409) {
         // Someone else changed this invoice (often: reversed the same payment). Show what is true now.
+        let reloaded = false;
         try {
           onChange(await api<Invoice>(base));
+          reloaded = true;
         } catch {
-          // Keep the message below; a reload will catch up.
+          // The plain message below; a page reload will catch up.
         }
         setReversing(null);
-        setReverseError(`${caught.message.replace(/\.?$/, ".")} The list below now shows the invoice as it is.`);
+        setReverseError(
+          reloaded
+            ? `${caught.message.replace(/\.?$/, ".")} The list below now shows the invoice as it is.`
+            : caught.message,
+        );
       } else {
         setReverseError(
           caught instanceof ApiError ? caught.message : "Couldn't reverse the payment. Check your connection.",
