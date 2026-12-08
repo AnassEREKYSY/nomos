@@ -122,6 +122,14 @@ Security is layered so that one mistake does not expose data.
 - **Document numbers** come from a gapless sequence (`nextSequenceValue`) that the API takes inside the transaction that issues the document. A rollback returns the number, concurrent issuers wait for each other. The database guarantees a number is unique per company.
 - **Dates** that are legal facts (issue date, due date, the day a payment was received) are `date`; system events (issued at, created at) are `timestamptz`.
 
+## Payments
+
+- **What is owed** is the total, less issued credit notes, less payments recorded. A payment can never exceed it, be dated in the future (in the company's time zone) or before the invoice. The invoice row is locked while a payment is written, so two payments at once can't overpay it.
+- **Status** comes from one function (`settle.ts`), used after a payment, after undoing one, and after a credit note: issued, partially paid, paid, or cancelled when fully credited with nothing paid. The database guard still refuses any other transition.
+- **Undoing a payment** deletes it and records it in the audit log.
+- **Drafts edited in two places**: a save may carry `If-Match` with the `updatedAt` it last saw; if the draft changed since, the API answers 409 instead of overwriting.
+- **Service date**: optional on an invoice, frozen at issue, printed when it differs from the issue date.
+
 ## Documents as PDF
 
 - **Source of truth**: a PDF is rendered from the document as the API returns it. An issued one prints its frozen parties, mentions and per-rate VAT (`vat_by_rate`, the legal amount), so a reprint is identical. Drafts carry a "BROUILLON" watermark and no number.
