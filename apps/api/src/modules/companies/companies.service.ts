@@ -12,7 +12,7 @@ import {
 } from "@nomos/shared";
 import { ReferenceRepository } from "../reference/reference.repository.js";
 import { RulesService } from "../rules/rules.service.js";
-import { CompaniesRepository } from "./companies.repository.js";
+import { CompaniesRepository, MAX_OWNED_COMPANIES } from "./companies.repository.js";
 
 export interface CreatedCompany {
   id: string;
@@ -205,8 +205,5 @@ export function missingFields(rules: ResolvedRules, input: CreateCompanyInput): 
     (field) => !(present[field] ?? Boolean(input.identifiers[field])),
   );
 }
-
-/** Companies one account can own. */
-export const MAX_OWNED_COMPANIES = 10;
 
 const isVatLiable = (from: string | null, today: string) => from !== null && from <= today;

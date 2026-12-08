@@ -135,7 +135,7 @@ export class AuthService {
 
   private async sendUnlock(userId: string): Promise<void> {
     const link = await this.recordLink(userId, "unlock", UNLOCK_TTL_MS);
-    if (link) await this.deliverLink(link, (url) => unlockEmail(link.fullName, url, LOCK_MINUTES));
+    if (link) await this.deliverLink(link, (url) => unlockEmail(url, LOCK_MINUTES));
   }
 
   /**

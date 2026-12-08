@@ -69,11 +69,7 @@ export class ProfileService {
     // The current address gets a way back that works before and after the change: "This wasn't me".
     void this.auth
       .recordLink(user.id, "revert_email", 7 * DAY_MS)
-      .then(
-        (revert) =>
-          revert &&
-          this.auth.deliverLink(revert, (url) => emailChangeNotice(user.fullName, input.email, url)),
-      )
+      .then((revert) => revert && this.auth.deliverLink(revert, (url) => emailChangeNotice(input.email, url)))
       .catch((error: unknown) => this.auth.backgroundFailed("revert_email", error));
   }
 
@@ -103,9 +99,7 @@ export class ProfileService {
     if (this.mailer.ready) {
       void this.auth
         .recordLink(user.id, "reset", HOUR_MS)
-        .then(
-          (link) => link && this.auth.deliverLink(link, (url) => passwordChangedNotice(user.fullName, url)),
-        )
+        .then((link) => link && this.auth.deliverLink(link, (url) => passwordChangedNotice(url)))
         .catch((error: unknown) => this.auth.backgroundFailed("reset", error));
     }
   }
@@ -165,7 +159,7 @@ export class ProfileService {
         return null;
       return this.auth.recordLink(facts.userId, "reset", HOUR_MS, tx);
     });
-    if (link) await this.auth.deliverLink(link, (url) => passwordResetEmail(link.fullName, url));
+    if (link) await this.auth.deliverLink(link, (url) => passwordResetEmail(url));
   }
 
   private async checkPassword(user: SessionUser, password: string): Promise<void> {

@@ -107,15 +107,29 @@ describe.skipIf(!ownerUrl)("security pass (integration)", () => {
         });
         const other = `nomos_session=${/nomos_session=([^;]+)/.exec(String(signIn.headers["set-cookie"]))?.[1]}`;
         expect((await createCompany(other, "Fine")).statusCode).toBe(201);
-      } finally {
+      // Ending a session is never refused.
+        expect(
+          (
+            await app.inject({
+              method: "POST",
+              url: "/api/v1/auth/sessions/sign-out-others",
+              headers: { origin: ORIGIN, cookie },
+            })
+          ).statusCode,
+        ).not.toBe(429);
+        } finally {
         await redis.quit();
       }
     },
   );
 
-  it("one account owns at most 10 companies", async () => {
+  it("one account owns at most 10 companies, even when they are created at the same moment", async () => {
     const { cookie } = await signUp();
-    for (let i = 1; i <= 10; i++) expect((await createCompany(cookie, `Company ${i}`)).statusCode).toBe(201);
+    const results = await Promise.all(
+      Array.from({ length: 14 }, (_, i) => createCompany(cookie, `Company ${i + 1}`)),
+    );
+    expect(results.filter((r) => r.statusCode === 201)).toHaveLength(10);
+    expect(results.filter((r) => r.statusCode === 409)).toHaveLength(4);
     const eleventh = await createCompany(cookie, "Company 11");
     expect(eleventh.statusCode).toBe(409);
     expect(eleventh.json().message).toContain("10 companies");

@@ -19,6 +19,8 @@ import { SESSION_COOKIE, hashSessionToken } from "./session-token.js";
 export const WRITES_PER_WINDOW = 600;
 const WRITE_WINDOW_SECONDS = 600;
 const WRITES = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+/** Ending sessions is never refused, however busy the session was. */
+const NEVER_LIMITED = /^\/api\/v1\/auth\/(sign-out|sessions\/sign-out-others|sessions\/[^/]+)$/;
 
 export type AuthenticatedRequest = FastifyRequest & { user: SessionUser; sessionToken: string };
 
@@ -37,7 +39,7 @@ export class SessionGuard implements CanActivate {
     if (!token || !user) throw new UnauthorizedException("Sign in to continue");
     request.user = user;
     request.sessionToken = token;
-    if (WRITES.has(request.method)) {
+    if (WRITES.has(request.method) && !NEVER_LIMITED.test(request.url.split("?")[0] ?? "")) {
       // Keyed on part of the token's hash: Redis never holds anything that could be replayed as a session.
       const key = `writes:${hashSessionToken(token).slice(0, 24)}`;
       if ((await this.cache.count(key, WRITE_WINDOW_SECONDS)) > WRITES_PER_WINDOW) {
