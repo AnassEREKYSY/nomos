@@ -15,6 +15,6 @@ import { QuotesService } from "./quotes.service.js";
   imports: [AuthModule, CompaniesModule, RulesModule],
   controllers: [InvoicesController, QuotesController],
   providers: [DocumentContext, InvoicesRepository, InvoicesService, QuotesRepository, QuotesService],
-  exports: [InvoicesService, QuotesService],
+  exports: [DocumentContext, InvoicesService, QuotesService],
 })
 export class DocumentsModule {}
