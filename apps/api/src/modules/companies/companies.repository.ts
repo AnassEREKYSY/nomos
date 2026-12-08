@@ -1,10 +1,22 @@
 import { Inject, Injectable } from "@nestjs/common";
-import { type CompanyProfileInput, type CompanySummary, type CreateCompanyInput } from "@nomos/shared";
-import { and, asc, eq, sql } from "drizzle-orm";
+import {
+  type CompanyProfileInput,
+  type CompanySummary,
+  type CreateCompanyInput,
+  type SuccessorInput,
+} from "@nomos/shared";
+import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { type DatabaseHandle, withTenant } from "../../database/client.js";
 import { DATABASE } from "../../database/database.module.js";
-import { companies, countries, legalForms, memberships } from "../../database/schema/index.js";
+import {
+  clients,
+  companies,
+  countries,
+  legalForms,
+  memberships,
+  products,
+} from "../../database/schema/index.js";
 
 export interface CompanyRecord {
   id: string;
@@ -63,12 +75,108 @@ export class CompaniesRepository {
     return companyId;
   }
 
+  /**
+   * A new company continuing `fromId`, owned by the user, in ONE transaction: read the current company under its
+   * own tenant context, then switch the context to the new company to write it, its owner, and the copies. Row-level
+   * security checks every row against the company it belongs to; if anything fails, nothing is left half-made.
+   * `vatRateFor` lets the caller give products at 0 % a rate when the new company charges VAT.
+   */
+  async createSuccessor(
+    userId: string,
+    fromId: string,
+    legalFormId: string,
+    input: SuccessorInput,
+    vatRateFor: (rateBp: number) => number,
+  ): Promise<{
+    id: string;
+    copiedClients: number;
+    copiedProducts: number;
+    address: Record<string, string | null>;
+  }> {
+    return this.database.db.transaction(async (tx) => {
+      const setTenant = (companyId: string) =>
+        tx.execute(
+          sql`SELECT set_config('app.company_id', ${companyId}, true), set_config('app.user_id', ${userId}, true)`,
+        );
+      await setTenant(fromId);
+      const [from] = await tx.select().from(companies).where(eq(companies.id, fromId));
+      if (!from) throw new Error("Company not found");
+      const fromClients = input.copyClients
+        ? await tx
+            .select()
+            .from(clients)
+            .where(and(eq(clients.companyId, fromId), isNull(clients.archivedAt)))
+        : [];
+      const fromProducts = input.copyProducts
+        ? await tx
+            .select()
+            .from(products)
+            .where(and(eq(products.companyId, fromId), isNull(products.archivedAt)))
+        : [];
+
+      const id = randomUUID();
+      await setTenant(id);
+      await tx.insert(companies).values({
+        id,
+        countryCode: from.countryCode,
+        legalFormId,
+        legalName: input.legalName,
+        tradeName: input.tradeName,
+        identifiers: input.identifiers,
+        vatNumber: input.vatNumber,
+        shareCapitalMinor: input.shareCapitalMinor,
+        currency: from.currency,
+        addressLine1: from.addressLine1,
+        addressLine2: from.addressLine2,
+        postalCode: from.postalCode,
+        city: from.city,
+        addressCountryCode: from.addressCountryCode,
+        email: from.email,
+        phone: from.phone,
+        activity: from.activity,
+        predecessorCompanyId: fromId,
+      });
+      await tx.insert(memberships).values({ companyId: id, userId, role: "owner" });
+      if (fromClients.length > 0) {
+        await tx.insert(clients).values(
+          fromClients.map(({ id: _id, companyId: _c, createdAt: _a, updatedAt: _u, ...client }) => ({
+            ...client,
+            companyId: id,
+          })),
+        );
+      }
+      if (fromProducts.length > 0) {
+        await tx.insert(products).values(
+          fromProducts.map(({ id: _id, companyId: _c, createdAt: _a, updatedAt: _u, ...product }) => ({
+            ...product,
+            vatRateBp: vatRateFor(product.vatRateBp),
+            companyId: id,
+          })),
+        );
+      }
+      return {
+        id,
+        copiedClients: fromClients.length,
+        copiedProducts: fromProducts.length,
+        address: {
+          addressLine1: from.addressLine1,
+          addressLine2: from.addressLine2,
+          postalCode: from.postalCode,
+          city: from.city,
+          email: from.email,
+          phone: from.phone,
+        },
+      };
+    });
+  }
+
   /** The companies the user belongs to. RLS shows memberships of the user only. */
   listForUser(userId: string): Promise<CompanySummary[]> {
     return withTenant(this.database.db, { companyId: null, userId }, (tx) =>
       tx
         .select({
           id: companies.id,
+          predecessorId: companies.predecessorCompanyId,
           legalName: companies.legalName,
           countryCode: companies.countryCode,
           legalFormCode: legalForms.code,

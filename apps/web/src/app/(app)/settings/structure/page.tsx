@@ -31,6 +31,7 @@ export default async function StructurePage({
       companyId={company.id}
       initial={structure}
       canEdit={company.role !== "member"}
+      isOwner={company.role === "owner"}
       suggested={suggested}
     />
   );

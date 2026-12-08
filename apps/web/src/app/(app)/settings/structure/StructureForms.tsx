@@ -1,6 +1,7 @@
 "use client";
 
 import type { CompanyActivity, CompanyStructure, StructureChange } from "@nomos/shared";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { type FormEvent, useState } from "react";
 import { Alert } from "@/components/Alert";
@@ -21,6 +22,7 @@ interface Props {
   companyId: string;
   initial: CompanyStructure;
   canEdit: boolean;
+  isOwner: boolean;
   suggested: { vatFrom?: string; legalFormCode?: string; legalFormFrom?: string };
 }
 
@@ -29,7 +31,7 @@ interface Props {
  * Every change keeps the same business, SIREN and invoice numbers, and applies from a date: documents already
  * issued keep what they printed.
  */
-export function StructureForms({ companyId, initial, canEdit, suggested }: Props) {
+export function StructureForms({ companyId, initial, canEdit, isOwner, suggested }: Props) {
   const s = initial;
   const base = `/companies/${companyId}/structure`;
   const vatScheduled = s.vatLiableFrom !== null && s.vatLiableFrom > s.today;
@@ -108,6 +110,22 @@ export function StructureForms({ companyId, initial, canEdit, suggested }: Props
               suggestedFrom={suggested.legalFormFrom}
             />
           </div>
+        ) : null}
+
+        {isOwner ? (
+          <section className={profile.section} aria-labelledby="new-company-title">
+            <h2 id="new-company-title" className={docs.sectionTitle}>
+              A new company
+            </h2>
+            <p className={docs.note}>
+              A new legal person has its own SIREN and numbering: an EI becoming a SASU, a micro-entrepreneur
+              founding an EURL. Nomos creates it next to this one, with your clients and products if you want
+              them.
+            </p>
+            <div className={profile.actions}>
+              <Link href="/settings/structure/new-company">Start a new company →</Link>
+            </div>
+          </section>
         ) : null}
 
         {!canEdit ? (
