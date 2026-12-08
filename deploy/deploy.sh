@@ -17,6 +17,11 @@ cd "$APP_DIR"
 # credentials the other apps' deploys rely on in ~/.docker/config.json.
 export DOCKER_CONFIG="$APP_DIR/.docker"
 install -m 700 -d "$DOCKER_CONFIG" backups
+# DOCKER_CONFIG also moves where the CLI looks for its plugins (docker compose among them). Reuse the user's
+# plugins folder through a link: read, never changed.
+if [ -d "$HOME/.docker/cli-plugins" ] && [ ! -d "$DOCKER_CONFIG/cli-plugins" ]; then
+  ln -sfn "$HOME/.docker/cli-plugins" "$DOCKER_CONFIG/cli-plugins"
+fi
 COMPOSE=(docker compose -f docker-compose.prod.yml)
 KEEP_BACKUPS="${NOMOS_KEEP_BACKUPS:-14}"
 
@@ -26,6 +31,8 @@ die() {
   printf '\033[0;31mxx  %s\033[0m\n' "$*"
   exit 1
 }
+docker compose version >/dev/null 2>&1 || die "docker compose isn't available to this script"
+docker info >/dev/null 2>&1 || die "Can't reach the Docker daemon from this script"
 env_get() { grep "^$1=" .env | tail -n1 | cut -d= -f2- || true; }
 env_set() {
   { grep -v "^$1=" .env || true; printf '%s=%s\n' "$1" "$2"; } > .env.tmp
