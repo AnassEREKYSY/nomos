@@ -7,6 +7,7 @@ import {
 } from "@nestjs/common";
 import {
   type CreditNoteInput,
+  type DepositDeduction,
   type DocumentParty,
   type DocumentSummary,
   type Invoice,
@@ -20,6 +21,7 @@ import {
   type ResolvedRules,
   addDays,
   computeTotals,
+  deductDeposits,
   formatDocumentNumber,
   operationCategoryMention,
   sequencePeriodKey,
@@ -142,6 +144,18 @@ export class InvoicesService {
       if (isCredit && input.clientId !== current.clientId) {
         unprocessable("clientId", "A credit note stays with the client of the invoice it corrects");
       }
+      if (current.kind === "deposit") {
+        // A deposit is a share of its quote: its client and amounts come from there, only its details can change.
+        if (input.clientId !== current.clientId)
+          unprocessable("clientId", "A deposit stays with the client of its quote");
+        const now = (await this.invoices.lines(tx, scope.companyId, id)).map(toInput);
+        if (!sameLines(now, input.lines)) {
+          unprocessable(
+            "lines",
+            "A deposit's amount comes from its quote: delete this draft and ask for another deposit",
+          );
+        }
+      }
       const { rules } = await this.context.forIssue(tx, scope.companyId);
       if (!isCredit) assertTerm(rules, input.paymentTermDays);
       if (input.clientId !== current.clientId) await this.context.client(tx, scope.companyId, input.clientId);
@@ -190,6 +204,9 @@ export class InvoicesService {
     return this.tx(scope, async (tx) => {
       const draft = await this.invoices.find(tx, scope.companyId, id, true);
       assertDraft(draft);
+      // A deposit and the final invoice of the same quote are issued one after the other, never at the same moment:
+      // the final invoice sees every deposit issued before it, and no deposit slips in after it.
+      if (draft.quoteId) await this.invoices.lockQuote(tx, scope.companyId, draft.quoteId);
       const lines = (await this.invoices.lines(tx, scope.companyId, id)).map(toInput);
       if (lines.length === 0) unprocessable("lines", "Add at least one line before issuing");
       const { company, today, rules, ruleSetIds } = await this.context.forIssue(tx, scope.companyId, now);
@@ -210,6 +227,14 @@ export class InvoicesService {
         remaining = await this.remainingToCredit(tx, scope, original);
       } else {
         assertTerm(rules, draft.paymentTermDays);
+        if (draft.kind === "deposit" && draft.quoteId) {
+          const final = await this.invoices.finalOf(tx, scope.companyId, draft.quoteId);
+          if (final && final.status !== "draft") {
+            throw new ConflictException(
+              "The final invoice of this quote is issued: a deposit after it would bill twice",
+            );
+          }
+        }
         if (rules.documents.operationCategories && !draft.operationCategory) {
           unprocessable("operationCategory", "Say whether this invoice bills services, goods or both");
         }
@@ -218,7 +243,21 @@ export class InvoicesService {
       const categoryMention = operationCategoryMention(rules.documents.operationCategories, category);
       const term = isCredit ? 0 : (draft.paymentTermDays ?? rules.payment.defaultTermDays);
       const priced = priceLines(lines, vatCharged);
-      const totals = remaining ? creditable(priced.totals, remaining) : priced.totals;
+      // A final invoice made from a quote deducts the quote's deposit invoices, rate by rate.
+      const deductions =
+        draft.kind === "standard" && draft.quoteId ? await this.deductionsFor(tx, scope, draft.quoteId) : [];
+      const gross = remaining
+        ? creditable(priced.totals, remaining)
+        : draft.kind === "deposit" && draft.quoteId
+          ? await this.depositTotals(tx, scope, draft, priced.totals)
+          : priced.totals;
+      const net = deductDeposits(gross, deductions);
+      if (!net)
+        unprocessable(
+          "lines",
+          "The deposits already invoiced are more than this invoice at one of its rates",
+        );
+      const totals = { ...gross, ...net };
       const { rows } = priced;
       const kind = isCredit ? "credit_note" : "invoice";
       const pattern = isCredit ? rules.numbering.creditNotePattern : rules.numbering.invoicePattern;
@@ -248,6 +287,7 @@ export class InvoicesService {
         // A credit note names the client exactly as its invoice did.
         clientSnapshot: original?.clientSnapshot ?? { ...clientParty(client) },
         operationCategory: category,
+        depositDeductions: deductions,
         deliveryAddress: isCredit ? (original?.deliveryAddress ?? null) : draft.deliveryAddress,
         mentions: [...(categoryMention ? [categoryMention] : []), ...mentionsFor(rules, kind, client)],
       });
@@ -424,6 +464,73 @@ export class InvoicesService {
     });
   }
 
+  /**
+   * A deposit checked against its quote at issue, under the quote's lock: same client and currency, and with the
+   * deposits already issued, never more than the quote at any rate. The deposit that takes the last of a rate's
+   * base takes exactly the VAT left there, so the final invoice ends at zero to the cent.
+   */
+  private async depositTotals(
+    tx: Transaction,
+    scope: Scope,
+    draft: InvoiceRow,
+    totals: DocumentTotals,
+  ): Promise<DocumentTotals> {
+    const quote = await this.invoices.quoteTotals(tx, scope.companyId, draft.quoteId as string);
+    if (!quote || quote.clientId !== draft.clientId || quote.currency !== draft.currency) {
+      unprocessable("clientId", "A deposit must have the client and currency of its quote");
+    }
+    const prior = new Map<number, { base: number; vat: number }>();
+    for (const d of await this.deductionsFor(tx, scope, draft.quoteId as string)) {
+      if (d.invoiceId === draft.id) continue;
+      for (const r of d.vatByRate) {
+        const sum = prior.get(r.rateBp) ?? { base: 0, vat: 0 };
+        prior.set(r.rateBp, { base: sum.base + r.baseMinor, vat: sum.vat + r.vatMinor });
+      }
+    }
+    const vatByRate = totals.vatByRate.map((rate) => {
+      const quoted = quote.vatByRate.find((q) => q.rateBp === rate.rateBp);
+      const before = prior.get(rate.rateBp) ?? { base: 0, vat: 0 };
+      if (!quoted || before.base + rate.baseMinor > quoted.baseMinor) {
+        unprocessable("lines", "The deposits would add up to more than the quote");
+      }
+      const closing = before.base + rate.baseMinor === quoted.baseMinor;
+      const vatLeft = quoted.vatMinor - before.vat;
+      return closing && Math.abs(vatLeft - rate.vatMinor) <= 2 && vatLeft >= 0
+        ? { ...rate, vatMinor: vatLeft }
+        : rate;
+    });
+    const vatMinor = vatByRate.reduce((s, r) => s + r.vatMinor, 0);
+    return { ...totals, vatByRate, vatMinor, totalMinor: totals.subtotalMinor + vatMinor };
+  }
+
+  /**
+   * The issued deposit invoices of a quote, each at what is left of it after its own credit notes: a refunded
+   * deposit isn't deducted twice. Deposits fully credited are left out.
+   */
+  private async deductionsFor(tx: Transaction, scope: Scope, quoteId: string): Promise<DepositDeduction[]> {
+    const deductions: DepositDeduction[] = [];
+    for (const deposit of await this.invoices.depositsOf(tx, scope.companyId, quoteId)) {
+      if (deposit.status === "draft" || deposit.status === "cancelled") continue;
+      const left = await this.remainingToCredit(tx, scope, deposit);
+      const vatByRate = [...left.entries()]
+        .filter(([, amounts]) => amounts.base > 0 || amounts.vat > 0)
+        .map(([rateBp, amounts]) => ({ rateBp, baseMinor: amounts.base, vatMinor: amounts.vat }));
+      if (vatByRate.length === 0) continue;
+      const subtotalMinor = vatByRate.reduce((s, r) => s + r.baseMinor, 0);
+      const vatMinor = vatByRate.reduce((s, r) => s + r.vatMinor, 0);
+      deductions.push({
+        invoiceId: deposit.id,
+        number: deposit.number as string,
+        issueDate: deposit.issueDate as string,
+        vatByRate,
+        subtotalMinor,
+        vatMinor,
+        totalMinor: subtotalMinor + vatMinor,
+      });
+    }
+    return deductions;
+  }
+
   private original(tx: Transaction, scope: Scope, note: InvoiceRow): Promise<InvoiceRow> {
     return this.invoices.find(tx, scope.companyId, note.creditedInvoiceId as string, true);
   }
@@ -462,7 +569,9 @@ export class InvoicesService {
   ): Promise<LineInput[]> {
     const nothingCredited =
       (await this.invoices.creditedByRate(tx, scope.companyId, original.id)).length === 0;
-    if (nothingCredited) return (await this.invoices.lines(tx, scope.companyId, original.id)).map(toInput);
+    // An invoice with deposits deducted is credited at its net amounts, one line per rate, never at its lines.
+    if (nothingCredited && original.depositDeductions.length === 0)
+      return (await this.invoices.lines(tx, scope.companyId, original.id)).map(toInput);
     const rest = [...remaining.entries()]
       .filter(([, left]) => left.base > 0)
       .map(([rateBp, left]) => ({
@@ -506,6 +615,26 @@ export class InvoicesService {
     }
     const credited =
       row.kind === "credit_note" ? 0 : await this.invoices.creditedTotal(tx, scope.companyId, row.id);
+    // A draft final invoice shows its deposits as they would be deducted today; an issued one, what it froze.
+    const depositDeductions =
+      !draft || row.kind !== "standard" || !row.quoteId
+        ? row.depositDeductions
+        : await this.deductionsFor(tx, scope, row.quoteId);
+    const liveNet =
+      draft && depositDeductions.length > 0
+        ? deductDeposits(
+            {
+              vatByRate:
+                row.vatByRate.length > 0
+                  ? row.vatByRate
+                  : computeTotals(lines.map(toInput), vatCharged).vatByRate,
+              subtotalMinor: row.subtotalMinor,
+              vatMinor: row.vatMinor,
+              totalMinor: row.totalMinor,
+            },
+            depositDeductions,
+          )
+        : null;
     return {
       id: row.id,
       kind: row.kind,
@@ -524,12 +653,14 @@ export class InvoicesService {
       deliveryAddress: row.deliveryAddress,
       paymentTermDays: row.paymentTermDays,
       currency: row.currency,
-      subtotalMinor: row.subtotalMinor,
-      vatMinor: row.vatMinor,
-      totalMinor: row.totalMinor,
+      subtotalMinor: liveNet?.subtotalMinor ?? row.subtotalMinor,
+      vatMinor: liveNet?.vatMinor ?? row.vatMinor,
+      totalMinor: liveNet?.totalMinor ?? row.totalMinor,
       vatByRate:
-        row.vatByRate.length > 0 ? row.vatByRate : computeTotals(lines.map(toInput), vatCharged).vatByRate,
+        liveNet?.vatByRate ??
+        (row.vatByRate.length > 0 ? row.vatByRate : computeTotals(lines.map(toInput), vatCharged).vatByRate),
       vatCharged,
+      depositDeductions,
       amountPaidMinor: row.amountPaidMinor,
       notes: row.notes,
       mentions: draft ? [] : row.mentions,
@@ -612,4 +743,20 @@ function creditable(totals: DocumentTotals, remaining: RateAmounts): DocumentTot
     }
   }
   return creditTotals(totals, remaining);
+}
+
+/** Two line lists with the same amounts (descriptions may differ). */
+function sameLines(a: LineInput[], b: LineInput[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every((line, i) => {
+      const other = b[i] as LineInput;
+      return (
+        Number(line.quantity) === Number(String(other.quantity).replace(",", ".")) &&
+        line.unitPriceMinor === other.unitPriceMinor &&
+        line.vatRateBp === other.vatRateBp &&
+        (line.discountBp ?? 0) === (other.discountBp ?? 0)
+      );
+    })
+  );
 }

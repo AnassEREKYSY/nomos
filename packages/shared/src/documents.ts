@@ -354,6 +354,8 @@ export interface Invoice extends DocumentBase {
   serviceDate: string | null;
   operationCategory: OperationCategory | null;
   deliveryAddress: DeliveryAddress | null;
+  /** On a final invoice made from a quote: the deposit invoices deducted (amounts above are net of them). */
+  depositDeductions: DepositDeduction[];
   /** What the client still owes: the total, less issued credit notes and payments. 0 for a credit note. */
   amountDueMinor: number;
   /** Paid more than is owed after credit notes: money to give back to the client. */
@@ -372,6 +374,118 @@ export interface Invoice extends DocumentBase {
   creditedMinor: number;
   quoteId: string | null;
   issuedAt: string | null;
+}
+
+/**
+ * A deposit asked on a quote: a share of it (basis points, 3000 = 30 %) or an amount including VAT. The deposit
+ * invoice splits it across the quote's VAT rates in the quote's proportions.
+ */
+export const depositRequestSchema = z
+  .object({
+    percentBp: z.number().int().min(1).max(10_000).optional(),
+    amountMinor: z.number().int().positive().max(MAX_LINE_MINOR).optional(),
+  })
+  .refine(
+    (v) => (v.percentBp === undefined) !== (v.amountMinor === undefined),
+    "Give a percentage or an amount",
+  );
+export type DepositRequest = z.infer<typeof depositRequestSchema>;
+
+/** A deposit invoice deducted on the final invoice, at what is left of it after its own credit notes. */
+export interface DepositDeduction {
+  invoiceId: string;
+  number: string;
+  issueDate: string;
+  vatByRate: DocumentTotals["vatByRate"];
+  subtotalMinor: number;
+  vatMinor: number;
+  totalMinor: number;
+}
+
+/** What the earlier deposits of a quote already took: their total with VAT, and their base at each rate. */
+export interface DepositsTaken {
+  totalMinor: number;
+  baseByRate: Map<number, number>;
+}
+
+/**
+ * The lines of a deposit invoice: one per VAT rate of the quote. Rounded cumulatively, like the closing credit note:
+ * at each rate the deposit takes round(share so far × base) minus what earlier deposits took, never more than what
+ * is left. Deposits adding up to the whole quote therefore take its bases exactly, so the final invoice always
+ * closes at zero. The share is of the quote's total with VAT, so an amount and a percentage behave the same.
+ */
+export function depositLines(
+  quote: { number: string; totalMinor: number; vatByRate: DocumentTotals["vatByRate"] },
+  request: DepositRequest,
+  taken: DepositsTaken = { totalMinor: 0, baseByRate: new Map() },
+): LineInput[] {
+  const total = Math.max(1, quote.totalMinor);
+  const asked = depositAsked(quote.totalMinor, request);
+  // A deposit that covers what is left of the quote, give or take the cents earlier roundings moved, closes it:
+  // it takes exactly the bases left, so the final invoice ends at zero. Never past the whole quote.
+  const left = quote.totalMinor - taken.totalMinor;
+  const closes = Math.abs(asked - left) <= depositTolerance(quote.vatByRate.length);
+  const share = closes ? 1 : Math.min(1, (taken.totalMinor + asked) / total);
+  const label =
+    request.percentBp !== undefined
+      ? `Acompte de ${formatPercentFr(request.percentBp)} sur le devis ${quote.number}`
+      : `Acompte sur le devis ${quote.number}`;
+  const many = quote.vatByRate.length > 1;
+  return quote.vatByRate
+    .map((rate) => {
+      const before = taken.baseByRate.get(rate.rateBp) ?? 0;
+      const upTo = share >= 1 ? rate.baseMinor : Math.round(rate.baseMinor * share);
+      return {
+        description: many ? `${label} (TVA ${formatPercentFr(rate.rateBp)})` : label,
+        quantity: "1",
+        unit: null,
+        unitPriceMinor: Math.max(0, Math.min(rate.baseMinor - before, upTo - before)),
+        discountBp: 0,
+        vatRateBp: rate.rateBp,
+      };
+    })
+    .filter((line) => line.unitPriceMinor > 0);
+}
+
+/** The amount with VAT a deposit request asks for. */
+export function depositAsked(quoteTotalMinor: number, request: DepositRequest): number {
+  return request.percentBp !== undefined
+    ? Math.round((quoteTotalMinor * request.percentBp) / 10_000)
+    : (request.amountMinor as number);
+}
+
+/** The cents per-rate rounding can move between a quote and its deposits: two per VAT rate. */
+export function depositTolerance(rates: number): number {
+  return 2 * rates;
+}
+
+function formatPercentFr(bp: number): string {
+  return `${(bp / 100).toLocaleString("fr-FR", { maximumFractionDigits: 2 })} %`;
+}
+
+/**
+ * The final invoice's amounts once its deposits are deducted, rate by rate: the VAT already invoiced on a deposit
+ * isn't charged twice. Returns null when a deposit is more than the invoice at some rate.
+ */
+export function deductDeposits(
+  totals: Pick<DocumentTotals, "vatByRate" | "subtotalMinor" | "vatMinor" | "totalMinor">,
+  deductions: Pick<DepositDeduction, "vatByRate">[],
+): Pick<DocumentTotals, "vatByRate" | "subtotalMinor" | "vatMinor" | "totalMinor"> | null {
+  if (deductions.length === 0) return totals;
+  const byRate = new Map(totals.vatByRate.map((r) => [r.rateBp, { ...r }]));
+  for (const deduction of deductions) {
+    for (const rate of deduction.vatByRate) {
+      const at = byRate.get(rate.rateBp);
+      if (!at) return null;
+      at.baseMinor -= rate.baseMinor;
+      at.vatMinor -= rate.vatMinor;
+      if (at.baseMinor < 0 || at.vatMinor < 0) return null;
+    }
+  }
+  const vatByRate = [...byRate.values()];
+  const subtotalMinor = vatByRate.reduce((s, r) => s + r.baseMinor, 0);
+  const vatMinor = vatByRate.reduce((s, r) => s + r.vatMinor, 0);
+  return { vatByRate, subtotalMinor, vatMinor, totalMinor: subtotalMinor + vatMinor };
 }
 
 export interface Quote extends DocumentBase {

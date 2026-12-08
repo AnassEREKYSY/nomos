@@ -4,6 +4,7 @@ import type { Invoice, Quote } from "@nomos/shared";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { Alert } from "@/components/Alert";
 import { Button } from "@/components/Button";
 import { api, ApiError } from "@/lib/api";
 import { documentTitle, formatDay, statusOf } from "@/lib/documents";
@@ -169,6 +170,9 @@ export function DocumentView({
               </>
             ) : null}
             {quote && (quote.status === "sent" || quote.status === "accepted") && !quote.invoiceId ? (
+              <DepositButton base={base} disabled={busy !== null} />
+            ) : null}
+            {quote && (quote.status === "sent" || quote.status === "accepted") && !quote.invoiceId ? (
               <Button
                 disabled={busy !== null}
                 onClick={() =>
@@ -221,6 +225,7 @@ export function DocumentView({
           terms={quote?.terms ?? null}
           deliveryAddress={invoice?.deliveryAddress ?? null}
           acceptance={quote?.acceptance ?? null}
+          deductions={invoice?.depositDeductions ?? []}
         />
       </aside>
     </div>
@@ -232,6 +237,59 @@ function Fact({ label, value }: { label: string; value: string }) {
     <div className={styles.fact}>
       <span className={styles.factLabel}>{label}</span>
       <span className={styles.factValue}>{value}</span>
+    </div>
+  );
+}
+
+/** Asks a deposit on a sent or accepted quote: a share of it, as a deposit invoice draft to check and issue. */
+function DepositButton({ base, disabled }: { base: string; disabled: boolean }) {
+  const router = useRouter();
+  const [open, setOpen] = useState(false);
+  const [percent, setPercent] = useState("30");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  if (!open) {
+    return (
+      <Button variant="secondary" disabled={disabled} onClick={() => setOpen(true)}>
+        Ask for a deposit
+      </Button>
+    );
+  }
+  async function create() {
+    const value = Number(percent.replace(",", "."));
+    if (!Number.isFinite(value) || value <= 0 || value > 100) {
+      setError("Enter a share between 1 and 100 %");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const { invoiceId } = await api<{ invoiceId: string }>(`${base}/deposit`, {
+        method: "POST",
+        body: { percentBp: Math.round(value * 100) },
+      });
+      router.push(`/invoices/${invoiceId}`);
+    } catch (caught) {
+      setError(caught instanceof ApiError ? caught.message : "Something went wrong. Please try again.");
+      setBusy(false);
+    }
+  }
+  return (
+    <div className={styles.depositForm}>
+      <label className={styles.label}>
+        Deposit, % of the quote
+        <input
+          className={styles.select}
+          inputMode="decimal"
+          value={percent}
+          onChange={(event) => setPercent(event.target.value)}
+        />
+      </label>
+      <Button disabled={busy} onClick={create}>
+        {busy ? "Preparing…" : "Create the deposit invoice"}
+      </Button>
+      {error ? <Alert>{error}</Alert> : null}
     </div>
   );
 }

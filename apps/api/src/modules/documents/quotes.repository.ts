@@ -65,7 +65,10 @@ export class QuotesRepository {
     const [row] = await tx
       .select({ id: invoices.id })
       .from(invoices)
-      .where(and(eq(invoices.companyId, companyId), eq(invoices.quoteId, quoteId)))
+      // The final invoice: deposit invoices on the quote don't count.
+      .where(
+        and(eq(invoices.companyId, companyId), eq(invoices.quoteId, quoteId), eq(invoices.kind, "standard")),
+      )
       .limit(1);
     return row?.id ?? null;
   }

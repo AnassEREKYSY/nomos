@@ -5,7 +5,7 @@ import { and, asc, desc, eq, ilike, inArray, ne, or, sql } from "drizzle-orm";
 import { containsPattern } from "../../common/pagination.js";
 import { type PgUpdateSetSource } from "drizzle-orm/pg-core";
 import { type Transaction } from "../../database/client.js";
-import { auditLog, clients, invoiceLines, invoices, payments } from "../../database/schema/index.js";
+import { auditLog, clients, invoiceLines, invoices, payments, quotes } from "../../database/schema/index.js";
 
 export type PaymentRow = typeof payments.$inferSelect;
 export type InvoiceRow = typeof invoices.$inferSelect;
@@ -99,6 +99,50 @@ export class InvoicesRepository {
         ),
       );
     return rows;
+  }
+
+  /** What a deposit is checked against: the quote's client, currency and amounts per rate. */
+  async quoteTotals(tx: Transaction, companyId: string, quoteId: string) {
+    const [row] = await tx
+      .select({
+        clientId: quotes.clientId,
+        currency: quotes.currency,
+        totalMinor: quotes.totalMinor,
+        vatByRate: quotes.vatByRate,
+      })
+      .from(quotes)
+      .where(and(eq(quotes.companyId, companyId), eq(quotes.id, quoteId)));
+    return row ?? null;
+  }
+
+  /** Locks a quote row for the rest of the transaction. */
+  async lockQuote(tx: Transaction, companyId: string, quoteId: string): Promise<void> {
+    await tx.execute(
+      sql`SELECT 1 FROM quotes WHERE company_id = ${companyId} AND id = ${quoteId} FOR UPDATE`,
+    );
+  }
+
+  /** The final invoice made from a quote, if any. */
+  async finalOf(tx: Transaction, companyId: string, quoteId: string) {
+    const [row] = await tx
+      .select({ id: invoices.id, status: invoices.status })
+      .from(invoices)
+      .where(
+        and(eq(invoices.companyId, companyId), eq(invoices.quoteId, quoteId), eq(invoices.kind, "standard")),
+      )
+      .limit(1);
+    return row ?? null;
+  }
+
+  /** The deposit invoices of a quote, oldest first. Drafts included: the caller filters. */
+  depositsOf(tx: Transaction, companyId: string, quoteId: string) {
+    return tx
+      .select()
+      .from(invoices)
+      .where(
+        and(eq(invoices.companyId, companyId), eq(invoices.quoteId, quoteId), eq(invoices.kind, "deposit")),
+      )
+      .orderBy(invoices.createdAt);
   }
 
   async numberOf(tx: Transaction, companyId: string, id: string): Promise<string | null> {
