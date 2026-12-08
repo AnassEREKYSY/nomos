@@ -1,0 +1,105 @@
+# Deploys main to the server once CI has passed on it. One deploy at a time; a newer one waits for the older.
+name: Deploy
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  DOMAIN: nomos.anasserekysy.com
+  REGISTRY: ghcr.io/anasserekysy
+
+jobs:
+  deploy:
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Commit to deploy
+        id: commit
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Same Dockerfiles and build cache as CI's docker job, which already built and tested these images.
+      - name: Push the API image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: apps/api/Dockerfile
+          push: true
+          tags: ${{ env.REGISTRY }}/nomos-api:${{ steps.commit.outputs.sha }}
+          cache-from: type=gha,scope=api
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+      - name: Push the web image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: apps/web/Dockerfile
+          push: true
+          tags: ${{ env.REGISTRY }}/nomos-web:${{ steps.commit.outputs.sha }}
+          cache-from: type=gha,scope=web
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+
+      - name: SSH
+        env:
+          KEY: ${{ secrets.VPS_SSH_KEY }}
+          HOST: ${{ secrets.VPS_HOST }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$KEY" > ~/.ssh/id && chmod 600 ~/.ssh/id
+          ssh-keyscan -T 10 "$HOST" 2>/dev/null > ~/.ssh/known_hosts
+          test -s ~/.ssh/known_hosts
+          printf 'Host vps\n  HostName %s\n  User %s\n  IdentityFile ~/.ssh/id\n  BatchMode yes\n' "$HOST" "${{ secrets.VPS_USER }}" > ~/.ssh/config
+
+      - name: Copy the deploy files to ~/nomos
+        run: |
+          ssh vps 'mkdir -p ~/nomos && chmod 700 ~/nomos'
+          scp deploy/docker-compose.prod.yml deploy/deploy.sh deploy/new-env.sh deploy/nginx/nomos.conf deploy/nginx/nomos-http-only.conf deploy/README.md vps:nomos/
+
+      # The job's own token lets the server pull the images; it expires when this job ends. Sent on stdin, so it
+      # shows up in no command line or process list.
+      - name: Deploy
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$TOKEN" | ssh vps "cd ~/nomos && GHCR_TOKEN=\"\$(cat)\" GHCR_USER=${{ github.actor }} NOMOS_TAG=${{ steps.commit.outputs.sha }} ./deploy.sh"
+
+      - name: Check the live site
+        run: |
+          if ! curl -fsS --max-time 10 "https://$DOMAIN/api/v1/health"; then
+            echo "::warning::https://$DOMAIN isn't answering yet. If this is the first deploy, do the one-time HTTPS setup in deploy/README.md."
+            exit 0
+          fi
+          echo
+          curl -fsS --max-time 10 -o /dev/null -w "sign-in page: %{http_code}\n" "https://$DOMAIN/sign-in"
+          # Rate limits must count the real client: six sign-ups from this runner, each claiming another address,
+          # must still be limited (5 a minute). Invalid bodies, so no account is created.
+          codes=""
+          for i in 1 2 3 4 5 6; do
+            codes="$codes $(curl -s -o /dev/null -w '%{http_code}' -X POST "https://$DOMAIN/api/v1/auth/sign-up" \
+              -H "Origin: https://$DOMAIN" -H "Content-Type: application/json" -H "X-Forwarded-For: 203.0.113.$i" -d '{}')"
+          done
+          echo "sign-up flood:$codes"
+          case "$codes" in *429*) echo "rate limit holds whatever X-Forwarded-For says" ;; *) echo "::error::no 429: X-Forwarded-For is trusted from clients"; exit 1 ;; esac

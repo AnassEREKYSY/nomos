@@ -35,16 +35,16 @@ flowchart LR
 
 ## Client addresses
 
-Rate limits count per client address, so the API must know who is really asking. In production Nginx runs on the
-VPS itself (the server hosts other apps), and the containers publish their ports on `127.0.0.1` only:
+Rate limits count per client address, so the API must know who is really asking. In production the VPS's `reverse-proxy`
+container (Nginx, shared with the other apps on the server) sends requests to Nomos over the `web` Docker network:
 
 - Nginx sends `/api` (`location ^~ /api`) straight to the API and everything else to the web app. It sets
   `X-Forwarded-For` to `$remote_addr`, replacing whatever the client sent rather than appending to it.
-- Connections from the host reach a container through the compose network's gateway, so that gateway is the one
-  address in `TRUST_PROXY`. Never a hop count, never `true`: a client could then write its own address first and pick
-  a fresh one for every request.
-- Postgres and Redis publish no port at all. Docker's published ports bypass the host firewall, so anything published
-  on `0.0.0.0` would be on the internet.
+- `TRUST_PROXY` is the `web` network's subnet, read from Docker at each deploy: the reverse proxy's address there can
+  change when it restarts, and the other containers on that network are the server owner's own apps. Never a hop
+  count, never `true`: a client could then write its own address first and pick a fresh one for every request.
+- Postgres and Redis publish no port at all, and the API and web app only on `127.0.0.1`. Docker's published ports
+  bypass the host firewall, so anything published on `0.0.0.0` would be on the internet.
 - The web app also forwards `/api` (that is how development and CI reach the API), passing `X-Forwarded-For` through
   unchanged. Nginx never sends `/api` to the web app, so in production that path is not used, and the web app is never
   a trusted hop.
@@ -215,6 +215,16 @@ Every pull request runs lint, type checks, the automated tests, a build, a smoke
 
 ## Delivery
 
-_Planned (Sprint 5)._
+Two images: the API (also run as the worker and the one-shot `migrate` service) and the web app. CI builds both on
+every pull request, starts the production compose stack, walks a user through to a PDF and runs a k6 load test.
+After CI passes on `main`, `.github/workflows/deploy.yml` pushes the images to GitHub's registry, tagged with the
+commit, and runs `deploy/deploy.sh` on the VPS over SSH. It rolls back to the previous images if the new ones don't
+report healthy.
 
-Each app ships as its own Docker image. Docker Compose runs Nginx, web, API, worker, PostgreSQL and Redis on the VPS. GitHub Actions builds the images on every merge to `main`, runs migrations with the owner role, then restarts the services. Deploy credentials live in GitHub Secrets only.
+The VPS hosts other apps behind one `reverse-proxy` container. Nomos joins its shared `web` network with
+`nomos-api` and `nomos-web` only; the database, Redis and the worker stay on Nomos's own network. The deploy changes
+nothing outside `~/nomos` except reloading the proxy after `nginx -t` passes. The proxy's site file and the
+certificate are a one-time setup by hand (`deploy/README.md`).
+
+Secrets: GitHub holds the SSH key only. Database and Redis passwords are generated on the server, in its `.env`,
+and never leave it. The server pulls images with the deploy job's own short-lived token.
