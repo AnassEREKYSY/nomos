@@ -32,12 +32,6 @@ async function bootstrap(): Promise<void> {
     { pattern: env.REMINDER_SCAN_CRON, tz: "UTC" },
     { name: "scan", opts: { removeOnComplete: 100, removeOnFail: 500 } },
   );
-  // Every 10 minutes: how full Redis is (it refuses writes when full).
-  await queue.upsertJobScheduler(
-    "redis-memory",
-    { pattern: "*/10 * * * *", tz: "UTC" },
-    { name: "redis-memory", opts: { removeOnComplete: 10, removeOnFail: 50 } },
-  );
   // Once a day, at a quiet hour: sessions and email links that ended more than 30 days ago.
   await queue.upsertJobScheduler(
     "auth-purge",
@@ -48,7 +42,6 @@ async function bootstrap(): Promise<void> {
   const worker = new Worker(
     QUEUE,
     async (job) => {
-      if (job.name === "redis-memory") return maintenance.checkRedisMemory(connection);
       if (job.name === "purge") {
         const purged = await maintenance.purgeExpiredAuth();
         Logger.log(`Auth purge: ${JSON.stringify(purged)}`, "Worker");
@@ -61,11 +54,19 @@ async function bootstrap(): Promise<void> {
     },
     { connection, concurrency: 1 },
   );
+  // Every 10 minutes: how full Redis is. A plain timer, not a BullMQ job: a full Redis refuses the writes BullMQ
+  // needs to run its schedule, which is exactly when this check must still run.
+  const memoryCheck = setInterval(() => {
+    maintenance
+      .checkRedisMemory(connection)
+      .catch((error: unknown) => Logger.error(`Redis memory check failed: ${String(error)}`, "Worker"));
+  }, 10 * 60_000);
   worker.on("failed", (job, error) => Logger.error(`Job ${job?.id} failed: ${error.message}`, "Worker"));
   Logger.log(`Worker started, reminder scan on "${env.REMINDER_SCAN_CRON}" (UTC)`, "Worker");
 
   const stop = async (signal: string) => {
     Logger.log(`${signal}: finishing the current job, then stopping`, "Worker");
+    clearInterval(memoryCheck);
     await worker.close();
     await queue.close();
     await connection.quit();

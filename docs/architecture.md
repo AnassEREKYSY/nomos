@@ -234,7 +234,9 @@ payment and issuing a credit note should need an owner or an admin.
   and Next are 117 KB; fonts 69 KB, two weights of one family), about 320 KB for the invoice editor. Zod (36 KB)
   ships to the browser on purpose: the forms validate with the same schemas as the API.
 - Redis runs with an 80 MB limit and noeviction (BullMQ needs it). The worker checks it every 10 minutes and alerts
-  past 80 % (log, and email to OPS_ALERT_EMAIL at most every 6 hours).
+  past 80 % (log, and email to OPS_ALERT_EMAIL at most every 6 hours). The check runs on a plain timer, not a BullMQ
+  job, because a full Redis stops BullMQ's schedule; when Redis refuses the cooldown write the email goes out anyway,
+  and a failed send frees the cooldown for the next check.
 
 ## Testing
 

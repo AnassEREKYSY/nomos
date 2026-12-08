@@ -48,4 +48,20 @@ describe.skipIf(!redisUrl)("Redis memory alert (integration)", () => {
     expect(mailer.sent).toHaveLength(1);
     expect(await redis.ttl("alert:redis-memory")).toBeGreaterThan(6 * 3600 - 60);
   });
+
+  it("gives the cooldown back when the email fails, so the next check tries again", async () => {
+    await redis.del("alert:redis-memory");
+    class FailingMailer extends RecordingMailer {
+      override send(): Promise<void> {
+        return Promise.reject(new Error("provider down"));
+      }
+    }
+    const service = new MaintenanceService({} as DatabaseHandle, new FailingMailer(), {
+      OPS_ALERT_EMAIL: "ops@example.com",
+    } as unknown as Env);
+    const used = Number(/^used_memory:(\d+)/m.exec(await redis.info("memory"))?.[1]);
+    await redis.config("SET", "maxmemory", String(Math.ceil(used * 1.1)));
+    await expect(service.checkRedisMemory(redis)).rejects.toThrow("provider down");
+    expect(await redis.exists("alert:redis-memory")).toBe(0);
+  });
 });

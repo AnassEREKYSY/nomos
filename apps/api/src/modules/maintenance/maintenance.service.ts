@@ -8,6 +8,8 @@ import { type DatabaseHandle } from "../../database/client.js";
 import { DATABASE } from "../../database/database.module.js";
 import { REDIS_ALERT_RATIO, redisMemory } from "./redis-memory.js";
 
+const COOLDOWN_KEY = "alert:redis-memory";
+
 /** Housekeeping the worker runs on a schedule. */
 @Injectable()
 export class MaintenanceService {
@@ -30,8 +32,18 @@ export class MaintenanceService {
       `Redis memory at ${percent}% (${mb(memory.usedBytes)} of ${mb(memory.maxBytes)})`,
       "Maintenance",
     );
-    const first = await redis.set("alert:redis-memory", "1", "EX", 6 * 3600, "NX");
-    if (first && this.env.OPS_ALERT_EMAIL && this.mailer.ready) {
+    if (!this.env.OPS_ALERT_EMAIL || !this.mailer.ready) return { ratio: memory.ratio };
+    // The cooldown is claimed before sending, so several workers send one email. A full Redis refuses that write:
+    // the alert matters most then, so it goes out anyway. A failed send gives the claim back for the next check.
+    let claimed: boolean;
+    try {
+      claimed = (await redis.set(COOLDOWN_KEY, "1", "EX", 6 * 3600, "NX")) !== null;
+    } catch (error) {
+      Logger.warn(`Redis alert cooldown not stored: ${(error as Error).message}`, "Maintenance");
+      claimed = true;
+    }
+    if (!claimed) return { ratio: memory.ratio };
+    try {
       await this.mailer.send({
         to: this.env.OPS_ALERT_EMAIL,
         fromName: "Nomos",
@@ -45,6 +57,9 @@ export class MaintenanceService {
         html: `<p>Redis uses ${mb(memory.usedBytes)} of its ${mb(memory.maxBytes)} limit (${percent}%).</p><p>It refuses writes when full: the reminders schedule and the rate limits would stop.</p><p>Check the queue and raise <code>maxmemory</code> in docker-compose.prod.yml if needed.</p>`,
         attachments: [],
       });
+    } catch (error) {
+      await redis.del(COOLDOWN_KEY).catch(() => undefined);
+      throw error;
     }
     return { ratio: memory.ratio };
   }
