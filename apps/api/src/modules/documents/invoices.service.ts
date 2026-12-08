@@ -11,6 +11,7 @@ import {
   type DocumentSummary,
   type Invoice,
   type InvoiceDraftInput,
+  type Payment,
   type PaymentData,
   type InvoiceListQuery,
   type DocumentTotals,
@@ -23,7 +24,9 @@ import {
   sequencePeriodKey,
   todayIn,
 } from "@nomos/shared";
+import { sql } from "drizzle-orm";
 import { type DatabaseHandle, type Transaction, withTenant } from "../../database/client.js";
+import { invoices } from "../../database/schema/index.js";
 import { DATABASE } from "../../database/database.module.js";
 import { nextSequenceValue } from "../../database/sequences.js";
 import { type Scope } from "../catalog/scope.js";
@@ -35,7 +38,7 @@ import {
   companyParty,
   mentionsFor,
 } from "./document-context.js";
-import { type InvoiceRow, InvoicesRepository } from "./invoices.repository.js";
+import { type InvoiceRow, InvoicesRepository, type PaymentRow } from "./invoices.repository.js";
 import { assertUnchanged } from "./if-match.js";
 import { type RateAmounts, addByRate, creditTotals, priceLines, toInput, toLine } from "./lines.js";
 import { amountDue, settledStatus } from "./settle.js";
@@ -130,7 +133,7 @@ export class InvoicesService {
     return this.tx(scope, async (tx) => {
       const current = await this.invoices.find(tx, scope.companyId, id, true);
       assertDraft(current);
-      assertUnchanged(ifMatch, current.updatedAt);
+      assertUnchanged(ifMatch, current.version);
       const isCredit = current.kind === "credit_note";
       if (isCredit && input.clientId !== current.clientId) {
         unprocessable("clientId", "A credit note stays with the client of the invoice it corrects");
@@ -150,7 +153,8 @@ export class InvoicesService {
       await this.invoices.update(tx, scope.companyId, id, {
         clientId: input.clientId,
         paymentTermDays: isCredit ? null : (input.paymentTermDays ?? null),
-        serviceDate: input.serviceDate ?? null,
+        serviceDate: isCredit ? null : (input.serviceDate ?? null),
+        version: sql`${invoices.version} + 1`,
         notes: input.notes ?? null,
         subtotalMinor: totals.subtotalMinor,
         vatMinor: totals.vatMinor,
@@ -282,8 +286,9 @@ export class InvoicesService {
       }
       const today = todayIn((await this.context.company(tx, scope.companyId)).timeZone);
       if (payment.paidOn > today) unprocessable("paidOn", "A payment can't be dated in the future");
-      if (invoice.issueDate && payment.paidOn < invoice.issueDate) {
-        unprocessable("paidOn", "A payment can't be dated before the invoice was issued");
+      // Clients often pay before the invoice exists (at order, on delivery): any past date is fine, within reason.
+      if (invoice.issueDate && payment.paidOn < addDays(invoice.issueDate, -365)) {
+        unprocessable("paidOn", "That's more than a year before the invoice: check the date");
       }
       const id = await this.invoices.insertPayment(tx, {
         companyId: scope.companyId,
@@ -300,28 +305,59 @@ export class InvoicesService {
         userId: scope.userId,
         action: "payment.recorded",
         entityId: invoiceId,
-        metadata: { paymentId: id, amountMinor: payment.amountMinor, paidOn: payment.paidOn },
+        metadata: {
+          paymentId: id,
+          amountMinor: payment.amountMinor,
+          paidOn: payment.paidOn,
+          method: payment.method,
+          reference: payment.reference,
+        },
       });
       return this.load(tx, scope, invoiceId);
     });
   }
 
-  /** Undoes a payment recorded by mistake. The invoice goes back to partly paid or issued. Kept in the audit log. */
-  removePayment(scope: Scope, invoiceId: string, paymentId: string): Promise<Invoice> {
+  /**
+   * Cancels a payment recorded by mistake. Nothing is deleted: a reversal is written, for the opposite amount,
+   * with the reason and who did it, and the payment stays in the history marked as reversed.
+   */
+  reversePayment(scope: Scope, invoiceId: string, paymentId: string, reason: string): Promise<Invoice> {
     return this.tx(scope, async (tx) => {
       const invoice = await this.invoices.find(tx, scope.companyId, invoiceId, true);
-      if (invoice.status === "cancelled")
-        throw new ConflictException("This invoice is cancelled by a credit note");
-      const removed = await this.invoices.deletePayment(tx, scope.companyId, invoiceId, paymentId);
-      if (!removed) throw new NotFoundException("Payment not found");
+      const all = await this.invoices.payments(tx, scope.companyId, invoiceId);
+      const payment = all.find((p) => p.id === paymentId && p.reversesPaymentId === null);
+      if (!payment) throw new NotFoundException("Payment not found");
+      if (all.some((p) => p.reversesPaymentId === paymentId)) {
+        throw new ConflictException("This payment is already reversed");
+      }
+      const today = todayIn((await this.context.company(tx, scope.companyId)).timeZone);
+      const id = await this.invoices.insertPayment(tx, {
+        companyId: scope.companyId,
+        invoiceId,
+        amountMinor: -payment.amountMinor,
+        paidOn: today,
+        method: payment.method,
+        reference: payment.reference,
+        reversesPaymentId: paymentId,
+        reason,
+        createdBy: scope.userId,
+      });
       const credited = await this.invoices.creditedTotal(tx, scope.companyId, invoiceId);
-      await this.settle(tx, scope, invoice, invoice.amountPaidMinor - removed.amountMinor, credited);
+      await this.settle(tx, scope, invoice, invoice.amountPaidMinor - payment.amountMinor, credited);
       await this.invoices.audit(tx, {
         companyId: scope.companyId,
         userId: scope.userId,
-        action: "payment.removed",
+        action: "payment.reversed",
         entityId: invoiceId,
-        metadata: { paymentId, amountMinor: removed.amountMinor, paidOn: removed.paidOn },
+        metadata: {
+          paymentId,
+          reversalId: id,
+          amountMinor: payment.amountMinor,
+          paidOn: payment.paidOn,
+          method: payment.method,
+          reference: payment.reference,
+          reason,
+        },
       });
       return this.load(tx, scope, invoiceId);
     });
@@ -483,20 +519,39 @@ export class InvoicesService {
       creditedMinor: credited,
       amountDueMinor:
         draft || row.kind === "credit_note" ? 0 : amountDue(row.totalMinor, credited, row.amountPaidMinor),
-      payments: (await this.invoices.payments(tx, scope.companyId, row.id)).map((p) => ({
-        id: p.id,
-        amountMinor: p.amountMinor,
-        paidOn: p.paidOn,
-        method: p.method,
-        reference: p.reference,
-        createdAt: p.createdAt.toISOString(),
-      })),
+      refundDueMinor:
+        draft || row.kind === "credit_note"
+          ? 0
+          : Math.max(0, row.amountPaidMinor - (row.totalMinor - credited)),
+      payments: paymentsOf(await this.invoices.payments(tx, scope.companyId, row.id)),
+      version: row.version,
       quoteId: row.quoteId,
       issuedAt: row.issuedAt?.toISOString() ?? null,
       createdAt: row.createdAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),
     };
   }
+}
+
+/** Payments as the screens show them: each with its reversal, if any; reversal rows aren't listed on their own. */
+function paymentsOf(rows: PaymentRow[]): Payment[] {
+  const reversals = new Map(rows.filter((r) => r.reversesPaymentId).map((r) => [r.reversesPaymentId, r]));
+  return rows
+    .filter((r) => r.reversesPaymentId === null)
+    .map((p) => {
+      const reversal = reversals.get(p.id);
+      return {
+        id: p.id,
+        amountMinor: p.amountMinor,
+        paidOn: p.paidOn,
+        method: p.method,
+        reference: p.reference,
+        createdAt: p.createdAt.toISOString(),
+        reversal: reversal
+          ? { reason: reversal.reason ?? "", createdAt: reversal.createdAt.toISOString() }
+          : null,
+      };
+    });
 }
 
 function formatEuros(minor: number, currency: string): string {

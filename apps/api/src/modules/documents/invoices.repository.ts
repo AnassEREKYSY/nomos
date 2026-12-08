@@ -3,9 +3,11 @@ import { Injectable } from "@nestjs/common";
 import { type InvoiceListQuery } from "@nomos/shared";
 import { and, asc, desc, eq, ilike, inArray, ne, or, sql } from "drizzle-orm";
 import { containsPattern } from "../../common/pagination.js";
+import { type PgUpdateSetSource } from "drizzle-orm/pg-core";
 import { type Transaction } from "../../database/client.js";
 import { auditLog, clients, invoiceLines, invoices, payments } from "../../database/schema/index.js";
 
+export type PaymentRow = typeof payments.$inferSelect;
 export type InvoiceRow = typeof invoices.$inferSelect;
 export type InvoiceLineRow = typeof invoiceLines.$inferSelect;
 type LineValues = Omit<typeof invoiceLines.$inferInsert, "companyId" | "invoiceId">;
@@ -40,7 +42,7 @@ export class InvoicesRepository {
     tx: Transaction,
     companyId: string,
     id: string,
-    values: Partial<typeof invoices.$inferInsert>,
+    values: PgUpdateSetSource<typeof invoices>,
   ): Promise<InvoiceRow> {
     const [row] = await tx
       .update(invoices)
@@ -149,17 +151,6 @@ export class InvoicesRepository {
   async insertPayment(tx: Transaction, values: typeof payments.$inferInsert): Promise<string> {
     const [row] = await tx.insert(payments).values(values).returning({ id: payments.id });
     return (row as { id: string }).id;
-  }
-
-  /** Deletes one payment of one invoice, and returns it; undefined if there was none. */
-  async deletePayment(tx: Transaction, companyId: string, invoiceId: string, paymentId: string) {
-    const [row] = await tx
-      .delete(payments)
-      .where(
-        and(eq(payments.companyId, companyId), eq(payments.invoiceId, invoiceId), eq(payments.id, paymentId)),
-      )
-      .returning({ amountMinor: payments.amountMinor, paidOn: payments.paidOn });
-    return row;
   }
 
   async audit(

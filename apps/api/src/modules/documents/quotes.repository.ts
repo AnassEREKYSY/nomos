@@ -2,6 +2,7 @@ import { Injectable, NotFoundException } from "@nestjs/common";
 import { type QuoteListQuery } from "@nomos/shared";
 import { and, asc, desc, eq, gte, ilike, lt, or, sql } from "drizzle-orm";
 import { containsPattern } from "../../common/pagination.js";
+import { type PgUpdateSetSource } from "drizzle-orm/pg-core";
 import { type Transaction } from "../../database/client.js";
 import { auditLog, clients, invoices, quoteLines, quotes } from "../../database/schema/index.js";
 
@@ -34,7 +35,7 @@ export class QuotesRepository {
     return row as QuoteRow;
   }
 
-  async update(tx: Transaction, companyId: string, id: string, values: Partial<typeof quotes.$inferInsert>) {
+  async update(tx: Transaction, companyId: string, id: string, values: PgUpdateSetSource<typeof quotes>) {
     await tx
       .update(quotes)
       .set(values)

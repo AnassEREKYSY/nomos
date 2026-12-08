@@ -28,6 +28,7 @@ import {
   invoiceListQuerySchema,
   invoiceDraftSchema,
   paymentInputSchema,
+  paymentReversalSchema,
 } from "@nomos/shared";
 import { ZodValidationPipe } from "../../common/zod-validation.pipe.js";
 import { SessionGuard } from "../auth/session.guard.js";
@@ -105,13 +106,14 @@ export class InvoicesController {
     return this.invoices.recordPayment(scopeOf(request), id, body);
   }
 
-  @Delete(":invoiceId/payments/:paymentId")
-  removePayment(
+  @Post(":invoiceId/payments/:paymentId/reversal")
+  reversePayment(
     @Req() request: CompanyRequest,
     @Param("invoiceId", ParseUUIDPipe) id: string,
     @Param("paymentId", ParseUUIDPipe) paymentId: string,
+    @Body(new ZodValidationPipe(paymentReversalSchema)) body: { reason: string },
   ): Promise<Invoice> {
-    return this.invoices.removePayment(scopeOf(request), id, paymentId);
+    return this.invoices.reversePayment(scopeOf(request), id, paymentId, body.reason);
   }
 
   @Get(":invoiceId/pdf")
