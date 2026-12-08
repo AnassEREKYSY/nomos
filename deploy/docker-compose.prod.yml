@@ -1,0 +1,136 @@
+# Nomos in production: one VPS, shared with other apps, Nginx on the host in front.
+# Run from /opt/nomos with the .env next to it (see deploy/.env.example):
+#   docker compose -f docker-compose.prod.yml up -d
+#
+# - Only the web app and the API publish a port, on 127.0.0.1: Nginx reaches them, the internet doesn't.
+#   Docker's published ports bypass the host firewall, so nothing here is ever published on 0.0.0.0.
+# - Postgres and Redis publish nothing; Redis has a password and is Nomos's own.
+# - Every password and connection URL comes from the server's .env, written by deploy/new-env.sh.
+# - The network's gateway is fixed, so the API can trust exactly that one address for X-Forwarded-For.
+name: nomos
+
+x-api-env: &api-env
+  NODE_ENV: production
+  HOST: 0.0.0.0
+  PORT: "4000"
+  WEB_ORIGIN: ${WEB_ORIGIN:?}
+  REDIS_URL: ${NOMOS_REDIS_URL:?}
+  # Nginx on the host reaches the API through the network gateway.
+  TRUST_PROXY: ${NOMOS_GATEWAY:-172.31.250.1}
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: nomos
+      POSTGRES_USER: nomos_owner
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nomos_owner -d nomos"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [nomos]
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?}"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", 'redis-cli -a "$$REDIS_PASSWORD" --no-auth-warning ping | grep -q PONG']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?}
+    networks: [nomos]
+
+  # One shot, on every deploy: migrations, reference data, login roles. The API waits for it to succeed.
+  migrate:
+    image: ${NOMOS_API_IMAGE:?}
+    restart: "no"
+    command:
+      - sh
+      - -c
+      - node dist/database/migrate.js && node dist/database/seed/run.js && node dist/database/provision.js
+    environment:
+      DATABASE_MIGRATION_URL: ${NOMOS_OWNER_DATABASE_URL:?}
+      NOMOS_API_DB_PASSWORD: ${NOMOS_API_DB_PASSWORD:?}
+      NOMOS_WORKER_DB_PASSWORD: ${NOMOS_WORKER_DB_PASSWORD:?}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [nomos]
+
+  api:
+    image: ${NOMOS_API_IMAGE:?}
+    restart: unless-stopped
+    environment:
+      <<: *api-env
+      DATABASE_URL: ${NOMOS_API_DATABASE_URL:?}
+    ports:
+      - "127.0.0.1:${NOMOS_API_PORT:-4100}:4000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:4000/api/v1/health >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 20s
+    networks: [nomos]
+
+  worker:
+    image: ${NOMOS_API_IMAGE:?}
+    restart: unless-stopped
+    command: ["node", "--enable-source-maps", "dist/worker.js"]
+    environment:
+      <<: *api-env
+      DATABASE_URL: ${NOMOS_WORKER_DATABASE_URL:?}
+      # Reminder emails stay off until accounts have verified emails (docs/architecture.md, "Accepted for
+      # launch"). Then: SMTP_URL and MAIL_FROM go here, from the server's .env.
+    stop_grace_period: 60s
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    networks: [nomos]
+
+  web:
+    image: ${NOMOS_WEB_IMAGE:?}
+    restart: unless-stopped
+    environment:
+      API_INTERNAL_URL: http://api:4000
+    ports:
+      - "127.0.0.1:${NOMOS_WEB_PORT:-3100}:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/sign-in >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 20s
+    networks: [nomos]
+
+networks:
+  nomos:
+    ipam:
+      config:
+        # An uncommon range, picked to stay clear of the other apps' Docker networks on the same server.
+        - subnet: ${NOMOS_SUBNET:-172.31.250.0/24}
+          gateway: ${NOMOS_GATEWAY:-172.31.250.1}
+
+volumes:
+  postgres-data:
+  redis-data:
