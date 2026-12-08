@@ -107,7 +107,7 @@ describe.skipIf(!ownerUrl)("security pass (integration)", () => {
         });
         const other = `nomos_session=${/nomos_session=([^;]+)/.exec(String(signIn.headers["set-cookie"]))?.[1]}`;
         expect((await createCompany(other, "Fine")).statusCode).toBe(201);
-      // Ending a session is never refused.
+        // Ending a session is never refused.
         expect(
           (
             await app.inject({
@@ -117,7 +117,7 @@ describe.skipIf(!ownerUrl)("security pass (integration)", () => {
             })
           ).statusCode,
         ).not.toBe(429);
-        } finally {
+      } finally {
         await redis.quit();
       }
     },

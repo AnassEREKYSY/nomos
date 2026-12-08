@@ -201,7 +201,6 @@ jobs:
           node-version-file: .nvmrc
       - run: pnpm audit --prod --audit-level high
 
-
   docker:
     name: Docker images, production stack, load test
     runs-on: ubuntu-latest
