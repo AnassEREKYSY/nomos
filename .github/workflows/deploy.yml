@@ -1,0 +1,106 @@
+# Deploys main to the server once CI has passed on it, with the images CI tested and published. One deploy at a
+# time; a newer one waits for the older.
+name: Deploy
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+# Read-only: this job's token goes to the server to pull the images, and must not be able to publish any.
+permissions:
+  contents: read
+  packages: read
+
+env:
+  DOMAIN: nomos.anasserekysy.com
+
+jobs:
+  deploy:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Commit to deploy, and its tested images
+        id: commit
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          sha=$(git rev-parse HEAD)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          printf '%s' "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin >/dev/null
+          for app in api web; do
+            docker manifest inspect "ghcr.io/anasserekysy/nomos-$app:$sha" >/dev/null \
+              || { echo "::error::nomos-$app:$sha wasn't published by CI"; exit 1; }
+          done
+          docker logout ghcr.io >/dev/null
+
+      # The server's host key is pinned in VPS_KNOWN_HOSTS when set. Without it, the key is read on each run,
+      # which trusts whatever answers at that address: set the secret (deploy/README.md).
+      - name: SSH
+        env:
+          KEY: ${{ secrets.VPS_SSH_KEY }}
+          HOST: ${{ secrets.VPS_HOST }}
+          KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+          USER_: ${{ secrets.VPS_USER }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$KEY" > ~/.ssh/id && chmod 600 ~/.ssh/id
+          if [ -n "$KNOWN_HOSTS" ]; then
+            printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          else
+            echo "::warning::VPS_KNOWN_HOSTS isn't set: trusting the server key seen now. See deploy/README.md."
+            ssh-keyscan -T 10 "$HOST" 2>/dev/null > ~/.ssh/known_hosts
+          fi
+          test -s ~/.ssh/known_hosts
+          printf 'Host vps\n  HostName %s\n  User %s\n  IdentityFile ~/.ssh/id\n  BatchMode yes\n  StrictHostKeyChecking yes\n' "$HOST" "$USER_" > ~/.ssh/config
+
+      - name: Copy the deploy files to ~/nomos
+        run: |
+          ssh vps 'mkdir -p ~/nomos && chmod 700 ~/nomos'
+          scp deploy/docker-compose.prod.yml deploy/deploy.sh deploy/new-env.sh deploy/backup.sh \
+            deploy/nginx/nomos.conf deploy/nginx/nomos-http-only.conf deploy/README.md vps:nomos/
+
+      # The job's read-only token lets the server pull the images; it expires when this job ends. Sent on stdin,
+      # so it shows up in no command line or process list.
+      - name: Deploy
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$TOKEN" | ssh vps "cd ~/nomos && GHCR_TOKEN=\"\$(cat)\" GHCR_USER=${{ github.actor }} NOMOS_TAG=${{ steps.commit.outputs.sha }} ./deploy.sh"
+
+      - name: Check the live site
+        run: |
+          if ! curl -fsS --max-time 10 "https://$DOMAIN/api/v1/health"; then
+            echo "::warning::https://$DOMAIN isn't answering yet. If this is the first deploy, do the one-time HTTPS setup in deploy/README.md."
+            exit 0
+          fi
+          echo
+          curl -fsS --max-time 10 -o /dev/null -w "sign-in page: %{http_code}\n" "https://$DOMAIN/sign-in"
+          # Rate limits must count the real client: six sign-ups from this runner, each claiming another address,
+          # must still be limited (5 a minute). Invalid bodies, so no account is created.
+          codes=""
+          for i in 1 2 3 4 5 6; do
+            codes="$codes $(curl -s -o /dev/null -w '%{http_code}' -X POST "https://$DOMAIN/api/v1/auth/sign-up" \
+              -H "Origin: https://$DOMAIN" -H "Content-Type: application/json" -H "X-Forwarded-For: 203.0.113.$i" -d '{}')"
+          done
+          echo "sign-up flood from here:$codes"
+          case "$codes" in *429*) ;; *) echo "::error::no 429: X-Forwarded-For is trusted from clients"; exit 1 ;; esac
+          # And the other way round: someone else (the server itself, another address) is not in this bucket.
+          other=$(ssh vps "curl -s -o /dev/null -w '%{http_code}' -X POST https://$DOMAIN/api/v1/auth/sign-up -H 'Origin: https://$DOMAIN' -H 'Content-Type: application/json' -d '{}'")
+          echo "sign-up from another address: $other"
+          # 400 (invalid body) proves the request got through and wasn't limited; 000 would mean it never arrived.
+          [ "$other" = 400 ] || { echo "::error::expected 400 from another address, got $other (429: the proxy isn't trusted, TRUST_PROXY)"; exit 1; }

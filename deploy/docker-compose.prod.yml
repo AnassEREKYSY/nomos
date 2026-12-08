@@ -1,0 +1,174 @@
+# Nomos in production, next to the other apps on the same VPS. The server's reverse-proxy container (Nginx, with
+# the host's Let's Encrypt certificates) sends nomos.anasserekysy.com here over the shared `web` network:
+# `/api` to nomos-api, everything else to nomos-web. See deploy/README.md.
+#
+# - Only nomos-api and nomos-web join `web`, under names no other app uses: Compose adds a service's name as a DNS
+#   alias on each of its networks, and a generic name like `api` would answer for other apps' lookups there.
+# - Postgres, Redis, the worker and the migrations stay on Nomos's own network. Nothing publishes a port except
+#   nomos-api and nomos-web, on 127.0.0.1, for the deploy's health checks. Redis has a password.
+# - Every password and connection URL comes from the server's .env, written there by deploy/new-env.sh.
+# - Memory limits keep Nomos from starving the other apps on the server.
+name: nomos
+
+x-api-env: &api-env
+  NODE_ENV: production
+  HOST: 0.0.0.0
+  PORT: "4000"
+  WEB_ORIGIN: ${WEB_ORIGIN:?}
+  REDIS_URL: ${NOMOS_REDIS_URL:?}
+  # The `web` network's subnet: the reverse proxy is the only one there that sends Nomos requests.
+  TRUST_PROXY: ${NOMOS_TRUST_PROXY:?}
+
+# No privilege escalation and no Linux capabilities for Nomos's own processes: they listen above port 1024 as the
+# unprivileged `node` user and need neither.
+x-locked: &locked
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: nomos
+      POSTGRES_USER: nomos_owner
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nomos_owner -d nomos"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    mem_limit: 384m
+    logging: *logging
+    networks: [nomos]
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --maxmemory
+      - 80mb
+      - --maxmemory-policy
+      - noeviction
+      - --requirepass
+      - ${REDIS_PASSWORD:?}
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?}
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    mem_limit: 128m
+    logging: *logging
+    networks: [nomos]
+
+  # One shot, on every deploy: migrations, reference data, login roles. nomos-api and the worker wait for it.
+  migrate:
+    image: ${NOMOS_API_IMAGE:?}
+    <<: *locked
+    restart: "no"
+    command:
+      - sh
+      - -c
+      - node dist/database/migrate.js && node dist/database/seed/run.js && node dist/database/provision.js
+    environment:
+      DATABASE_MIGRATION_URL: ${NOMOS_OWNER_DATABASE_URL:?}
+      NOMOS_API_DB_PASSWORD: ${NOMOS_API_DB_PASSWORD:?}
+      NOMOS_WORKER_DB_PASSWORD: ${NOMOS_WORKER_DB_PASSWORD:?}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    mem_limit: 256m
+    logging: *logging
+    networks: [nomos]
+
+  nomos-api:
+    image: ${NOMOS_API_IMAGE:?}
+    <<: *locked
+    read_only: true
+    tmpfs: [/tmp]
+    restart: unless-stopped
+    environment:
+      <<: *api-env
+      DATABASE_URL: ${NOMOS_API_DATABASE_URL:?}
+    ports:
+      - "127.0.0.1:${NOMOS_API_PORT:-4100}:4000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:4000/api/v1/health >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 20s
+    mem_limit: 384m
+    logging: *logging
+    networks: [nomos, web]
+
+  worker:
+    image: ${NOMOS_API_IMAGE:?}
+    <<: *locked
+    read_only: true
+    tmpfs: [/tmp]
+    restart: unless-stopped
+    command: ["node", "--enable-source-maps", "dist/worker.js"]
+    environment:
+      <<: *api-env
+      DATABASE_URL: ${NOMOS_WORKER_DATABASE_URL:?}
+      # Reminder emails stay off until accounts have verified emails (docs/architecture.md, "Accepted for
+      # launch"). Then SMTP_URL and MAIL_FROM go here, from the server's .env.
+    stop_grace_period: 60s
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    mem_limit: 256m
+    logging: *logging
+    networks: [nomos]
+
+  nomos-web:
+    image: ${NOMOS_WEB_IMAGE:?}
+    <<: *locked
+    restart: unless-stopped
+    environment:
+      API_INTERNAL_URL: http://nomos-api:4000
+    ports:
+      - "127.0.0.1:${NOMOS_WEB_PORT:-3100}:3000"
+    depends_on:
+      nomos-api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/sign-in >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 20s
+    mem_limit: 384m
+    logging: *logging
+    networks: [nomos, web]
+
+networks:
+  nomos: {}
+  # The server's shared network, created by the reverse proxy's own setup; the deploy creates it if missing.
+  web:
+    external: true
+
+volumes:
+  postgres-data:
+  redis-data:

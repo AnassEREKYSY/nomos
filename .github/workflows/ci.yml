@@ -200,3 +200,94 @@ jobs:
         with:
           node-version-file: .nvmrc
       - run: pnpm audit --prod --audit-level high
+
+  docker:
+    name: Docker images, production stack, load test
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    # Writes packages only on main, to publish the images this job has just tested (the deploy only pulls them).
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build the API image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: apps/api/Dockerfile
+          tags: nomos-api:ci
+          load: true
+          cache-from: type=gha,scope=api
+          cache-to: type=gha,mode=max,scope=api
+
+      - name: Build the web image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: apps/web/Dockerfile
+          tags: nomos-web:ci
+          load: true
+          cache-from: type=gha,scope=web
+          cache-to: type=gha,mode=max,scope=web
+
+      - name: Start the production stack
+        working-directory: deploy
+        run: |
+          sh new-env.sh .env http://localhost:3100
+          # The shared network the server's reverse proxy uses, with a known subnet to trust.
+          docker network create --subnet 172.30.99.0/24 web
+          printf 'NOMOS_API_IMAGE=nomos-api:ci\nNOMOS_WEB_IMAGE=nomos-web:ci\nNOMOS_TRUST_PROXY=172.30.99.0/24\n' >> .env
+          docker compose -f docker-compose.prod.yml up -d --wait --wait-timeout 180
+          docker compose -f docker-compose.prod.yml ps
+
+      - name: Nothing but the web app and the API is reachable from the host
+        run: |
+          ss -ltn | grep -E ':(3100|4100) ' | grep -v '127.0.0.1' && { echo "published beyond 127.0.0.1"; exit 1; } || true
+          for port in 5432 6379; do
+            if (exec 3<>/dev/tcp/127.0.0.1/$port) 2>/dev/null; then echo "port $port is published"; exit 1; fi
+          done
+
+      - name: Smoke test, as a user
+        env:
+          ORIGIN: http://localhost:3100
+        run: |
+          set -o pipefail
+          node load/smoke.mjs | tee smoke.txt
+
+      - uses: grafana/setup-k6-action@v1
+      - name: Load test
+        run: |
+          SESSION="$(tail -n 1 smoke.txt)"
+          test -n "$SESSION"
+          k6 run --summary-export=load-summary.json -e API=http://127.0.0.1:4100 -e WEB=http://127.0.0.1:3100 -e SESSION="$SESSION" load/load.js
+
+      - name: Image sizes
+        run: docker image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep nomos
+
+      # On main, the images that passed every check above are the ones deployed: same bytes, tagged with the commit.
+      - name: Publish the tested images
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          for app in api web; do
+            docker tag "nomos-$app:ci" "ghcr.io/anasserekysy/nomos-$app:${{ github.sha }}"
+            docker push --quiet "ghcr.io/anasserekysy/nomos-$app:${{ github.sha }}"
+          done
+          docker logout ghcr.io
+
+      - name: Logs
+        if: always()
+        working-directory: deploy
+        run: test -f .env && docker compose -f docker-compose.prod.yml logs --no-color --tail 200 || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: load-summary
+          path: load-summary.json
+          if-no-files-found: ignore

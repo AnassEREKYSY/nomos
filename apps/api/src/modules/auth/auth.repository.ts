@@ -1,6 +1,6 @@
 import { Inject, Injectable } from "@nestjs/common";
 import { type SessionUser } from "@nomos/shared";
-import { and, eq, gt, isNull, sql } from "drizzle-orm";
+import { and, eq, gt, isNull, lt, sql } from "drizzle-orm";
 import { type DatabaseHandle } from "../../database/client.js";
 import { DATABASE } from "../../database/database.module.js";
 import { sessions, users } from "../../database/schema/index.js";
@@ -110,8 +110,17 @@ export class AuthRepository {
     return rows[0] ?? null;
   }
 
+  /**
+   * Marks the session as used, at most every 5 minutes. The idle timeout counts in days, so this costs no
+   * precision, and it keeps every request of a busy session from queueing on the same row's lock.
+   */
   async touchSession(tokenHash: string): Promise<void> {
-    await this.db.update(sessions).set({ lastSeenAt: new Date() }).where(eq(sessions.tokenHash, tokenHash));
+    await this.db
+      .update(sessions)
+      .set({ lastSeenAt: new Date() })
+      .where(
+        and(eq(sessions.tokenHash, tokenHash), lt(sessions.lastSeenAt, sql`now() - interval '5 minutes'`)),
+      );
   }
 
   async revokeSession(tokenHash: string): Promise<void> {

@@ -133,6 +133,42 @@ describe.skipIf(!ownerUrl)("authentication (integration)", () => {
     expect(me.statusCode).toBe(401);
   });
 
+  it("marks a session as used at most every 5 minutes, and keeps it alive when it is", async () => {
+    const signIn = await post("/api/v1/auth/sign-in", { email, password: PASSWORD });
+    const cookie = sessionCookie(signIn.headers["set-cookie"]);
+    const admin = new Client({ connectionString: ownerUrl });
+    await admin.connect();
+    const lastSeen = async () =>
+      (
+        await admin.query<{ at: Date }>(
+          "SELECT last_seen_at AS at FROM sessions WHERE user_id = (SELECT id FROM users WHERE email = $1) ORDER BY created_at DESC LIMIT 1",
+          [email],
+        )
+      ).rows[0]?.at.getTime();
+    const setLastSeen = (interval: string) =>
+      admin.query(
+        `UPDATE sessions SET last_seen_at = now() - interval '${interval}' WHERE user_id = (SELECT id FROM users WHERE email = $1)`,
+        [email],
+      );
+    try {
+      await setLastSeen("2 minutes");
+      const recent = await lastSeen();
+      expect(
+        (await app.inject({ method: "GET", url: "/api/v1/auth/me", headers: { cookie } })).statusCode,
+      ).toBe(200);
+      expect(await lastSeen()).toBe(recent); // Used 2 minutes ago: not written again.
+
+      await setLastSeen("6 minutes");
+      const stale = await lastSeen();
+      expect(
+        (await app.inject({ method: "GET", url: "/api/v1/auth/me", headers: { cookie } })).statusCode,
+      ).toBe(200);
+      expect(await lastSeen()).toBeGreaterThan((stale ?? 0) + 5 * 60_000); // Older than 5 minutes: refreshed.
+    } finally {
+      await admin.end();
+    }
+  });
+
   it("rejects requests without a session", async () => {
     const res = await app.inject({ method: "GET", url: "/api/v1/auth/me" });
     expect(res.statusCode).toBe(401);
