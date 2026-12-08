@@ -131,6 +131,18 @@ Security is layered so that one mistake does not expose data.
 - **Drafts edited in two places**: each save bumps an integer `version`; a save sent with `If-Match` and an older version gets 409 instead of overwriting.
 - **Service date**: optional on an invoice (not a credit note), frozen at issue, printed when it differs from the issue date.
 
+## Reminders and the background worker
+
+- **A separate process** (`dist/worker.js`, `start:worker`), sharing the API's code and database, not its HTTP server. BullMQ on the Redis the API already uses runs the scan on a schedule (`REMINDER_SCAN_CRON`, five past every hour by default). The job scheduler has a fixed id, so one schedule exists however many workers start. SIGTERM finishes the current job, then stops.
+- **Off until the company turns it on**: emails go to its clients in its name. Owners and admins choose up to four steps (days after the due date, and a tone: friendly, firm, final).
+- **Finding what is due across companies** goes through one `SECURITY DEFINER` function, `reminder_candidates(now)`, which returns only ids and days late, computed in each company's time zone. Everything else is read inside that company's tenant context, as for any request.
+- **Never twice**: before an email goes out, its row is inserted and committed; a unique index on (invoice, step) means one step of one invoice is claimed once, whatever runs at the same time. A claim never confirmed within an hour (the worker stopped mid-send) is marked failed by `fail_stale_reminders`, never resent.
+- **Never for a paid invoice**: the invoice is locked and read again right before the claim. A payment recorded at that moment either lands first (no reminder) or waits for the claim.
+- **Only the latest step due** goes out: a company turning reminders on for an old invoice doesn't send three emails at once.
+- **Honest outcomes**: sent (the provider accepted it), failed (the provider refused it; the reason is kept, without credentials), not sent (no email provider set up). A client with no email address is skipped and checked again at the next scan.
+- **The email**: in the language of the company's country, from `MAIL_FROM` with the company's name ("Studio via Nomos"), replies going to the company's email, the invoice PDF attached; firmer tones quote the late-payment terms the invoice printed.
+- **By hand**: "send a reminder now" from the invoice, at most once a day per invoice.
+
 ## Documents as PDF
 
 - **Source of truth**: a PDF is rendered from the document as the API returns it. An issued one prints its frozen parties, mentions and per-rate VAT (`vat_by_rate`, the legal amount), so a reprint is identical. Drafts carry a "BROUILLON" watermark and no number.
