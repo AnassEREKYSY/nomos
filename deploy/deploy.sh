@@ -75,9 +75,13 @@ dump=""
 if "${COMPOSE[@]}" ps --status running --services 2>/dev/null | grep -qx postgres; then
   dump="backups/nomos-$(date -u +%Y%m%dT%H%M%SZ)-before-${TAG:0:12}.dump"
   say "Backing up the database to ~/nomos/$dump"
-  "${COMPOSE[@]}" exec -T postgres pg_dump -U nomos_owner -Fc nomos > "$dump" || die "Backup failed: nothing changed"
-  chmod 600 "$dump"
-  ls -1t backups/*.dump 2>/dev/null | tail -n +$((KEEP_BACKUPS + 1)) | xargs -r rm -f
+  "${COMPOSE[@]}" exec -T postgres pg_dump -U nomos_owner -Fc nomos > "$dump.part" || {
+    rm -f "$dump.part"
+    die "Backup failed: nothing changed"
+  }
+  mv "$dump.part" "$dump" && chmod 600 "$dump"
+  # Only the deploys' own dumps: the daily ones (backup.sh) keep their own retention.
+  ls -1t backups/*-before-*.dump 2>/dev/null | tail -n +$((KEEP_BACKUPS + 1)) | xargs -r rm -f
 fi
 
 # 5. Start. Migrations run first (the migrate service); the API and web must report healthy.

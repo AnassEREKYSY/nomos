@@ -102,4 +102,5 @@ jobs:
           # And the other way round: someone else (the server itself, another address) is not in this bucket.
           other=$(ssh vps "curl -s -o /dev/null -w '%{http_code}' -X POST https://$DOMAIN/api/v1/auth/sign-up -H 'Origin: https://$DOMAIN' -H 'Content-Type: application/json' -d '{}'")
           echo "sign-up from another address: $other"
-          [ "$other" != 429 ] || { echo "::error::another address shares the limit: the proxy isn't trusted (TRUST_PROXY)"; exit 1; }
+          # 400 (invalid body) proves the request got through and wasn't limited; 000 would mean it never arrived.
+          [ "$other" = 400 ] || { echo "::error::expected 400 from another address, got $other (429: the proxy isn't trusted, TRUST_PROXY)"; exit 1; }

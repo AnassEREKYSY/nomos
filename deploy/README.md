@@ -107,7 +107,7 @@ Restore a dump. This replaces the current database:
 ```bash
 cd ~/nomos
 docker compose -f docker-compose.prod.yml stop nomos-api worker nomos-web
-docker compose -f docker-compose.prod.yml exec -T postgres pg_restore -U nomos_owner -d nomos --clean --if-exists < backups/<file>.dump
+docker compose -f docker-compose.prod.yml exec -T postgres pg_restore -U nomos_owner -d nomos --clean --if-exists --single-transaction < backups/<file>.dump
 docker compose -f docker-compose.prod.yml start nomos-api worker nomos-web
 ```
 
