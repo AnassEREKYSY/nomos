@@ -1,7 +1,7 @@
 import { Inject, Injectable } from "@nestjs/common";
 import { type SessionUser } from "@nomos/shared";
 import { and, eq, gt, gte, isNull, lt, sql } from "drizzle-orm";
-import { type DatabaseHandle } from "../../database/client.js";
+import { type Database, type DatabaseHandle, type Transaction } from "../../database/client.js";
 import { DATABASE } from "../../database/database.module.js";
 import { emailTokens, sessions, users } from "../../database/schema/index.js";
 
@@ -121,8 +121,9 @@ export class AuthRepository {
 
   async userContact(
     userId: string,
+    db: Database | Transaction = this.db,
   ): Promise<{ email: string; fullName: string; emailVerified: boolean } | null> {
-    const [row] = await this.db
+    const [row] = await db
       .select({ email: users.email, fullName: users.fullName, emailVerifiedAt: users.emailVerifiedAt })
       .from(users)
       .where(eq(users.id, userId));
@@ -131,18 +132,26 @@ export class AuthRepository {
       : null;
   }
 
-  async createEmailToken(token: {
-    userId: string;
-    purpose: "verify" | "unlock";
-    email: string;
-    tokenHash: string;
-    expiresAt: Date;
-  }): Promise<void> {
-    await this.db.insert(emailTokens).values(token);
+  async createEmailToken(
+    token: {
+      userId: string;
+      purpose: "verify" | "unlock";
+      email: string;
+      tokenHash: string;
+      expiresAt: Date;
+    },
+    db: Database | Transaction = this.db,
+  ): Promise<void> {
+    await db.insert(emailTokens).values(token);
   }
 
-  async emailTokensSince(userId: string, purpose: "verify" | "unlock", since: Date): Promise<number> {
-    const [row] = await this.db
+  async emailTokensSince(
+    userId: string,
+    purpose: "verify" | "unlock",
+    since: Date,
+    db: Database | Transaction = this.db,
+  ): Promise<number> {
+    const [row] = await db
       .select({ count: sql<number>`count(*)::int` })
       .from(emailTokens)
       .where(
@@ -177,10 +186,12 @@ export class AuthRepository {
   }
 
   /** Serialises verification requests of one user until the transaction ends, so the hourly limit is exact. */
-  async withUserLock<T>(userId: string, work: () => Promise<T>): Promise<T> {
+  async withUserLock<T>(userId: string, work: (tx: Transaction) => Promise<T>): Promise<T> {
+    // Everything inside runs on this one connection: borrowing more while holding the lock could exhaust the
+    // pool under parallel requests and stall every other request.
     return this.db.transaction(async (tx) => {
       await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`verify:${userId}`}, 0))`);
-      return work();
+      return work(tx);
     });
   }
 

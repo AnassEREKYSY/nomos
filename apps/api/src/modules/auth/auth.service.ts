@@ -14,6 +14,7 @@ import { unlockEmail, verificationEmail } from "../../common/mail/account-emails
 import { MAILER, Mailer } from "../../common/mail/mailer.js";
 import { safeErrorText } from "../../common/safe-error.js";
 import { ENV } from "../../config/config.module.js";
+import { type Transaction } from "../../database/client.js";
 import { type Env } from "../../config/env.js";
 import { AuthRepository } from "./auth.repository.js";
 import { dummyPasswordHash, hashPassword, verifyPassword } from "./password.js";
@@ -81,11 +82,12 @@ export class AuthService {
     if (user.emailVerified) throw new ConflictException("This email is already confirmed");
     if (!this.mailer.ready) throw new ServiceUnavailableException("This server can't send email yet");
     // Counted and recorded under a per-user lock, so parallel requests can't pass the limit together.
-    const link = await this.repository.withUserLock(user.id, async () => {
+    const link = await this.repository.withUserLock(user.id, async (tx) => {
       const sent = await this.repository.emailTokensSince(
         user.id,
         "verify",
         new Date(Date.now() - 60 * 60 * 1000),
+        tx,
       );
       if (sent >= VERIFY_EMAILS_PER_HOUR) {
         throw new HttpException(
@@ -93,7 +95,7 @@ export class AuthService {
           HttpStatus.TOO_MANY_REQUESTS,
         );
       }
-      return this.recordLink(user.id, "verify", VERIFY_TTL_MS);
+      return this.recordLink(user.id, "verify", VERIFY_TTL_MS, tx);
     });
     if (link) await this.deliverLink(link, (url) => verificationEmail(url));
   }
@@ -126,17 +128,21 @@ export class AuthService {
     userId: string,
     purpose: "verify" | "unlock",
     ttlMs: number,
+    db?: Transaction,
   ): Promise<PendingLink | null> {
-    const contact = await this.repository.userContact(userId);
+    const contact = await this.repository.userContact(userId, db);
     if (!contact) return null;
     const token = newSessionToken();
-    await this.repository.createEmailToken({
-      userId,
-      purpose,
-      email: contact.email,
-      tokenHash: hashSessionToken(token),
-      expiresAt: new Date(Date.now() + ttlMs),
-    });
+    await this.repository.createEmailToken(
+      {
+        userId,
+        purpose,
+        email: contact.email,
+        tokenHash: hashSessionToken(token),
+        expiresAt: new Date(Date.now() + ttlMs),
+      },
+      db,
+    );
     return { purpose, token, email: contact.email, fullName: contact.fullName };
   }
 

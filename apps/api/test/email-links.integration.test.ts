@@ -167,6 +167,26 @@ describe.skipIf(!ownerUrl)("email links (integration)", () => {
     expect(mailer.sent.filter((e) => e.to === email)).toHaveLength(VERIFY_EMAILS_PER_HOUR);
   });
 
+  it("stays responsive with more parallel requests than the database pool has connections", async () => {
+    const accounts = [await signUp("pool-a"), await signUp("pool-b"), await signUp("pool-c")];
+    for (const a of accounts) await linkFor(a.email, "verify-email");
+    const requests = accounts.flatMap((a, n) =>
+      Array.from({ length: 6 }, (_, i) =>
+        app.inject({
+          method: "POST",
+          url: "/api/v1/auth/verify-email/resend",
+          remoteAddress: `10.44.${n}.${i}`,
+          headers: { origin: ORIGIN, cookie: a.cookie },
+        }),
+      ),
+    );
+    const codes = (await Promise.all(requests)).map((r) => r.statusCode);
+    expect(codes.filter((c) => c >= 500)).toEqual([]);
+    for (const a of accounts) {
+      expect(mailer.sent.filter((e) => e.to === a.email)).toHaveLength(VERIFY_EMAILS_PER_HOUR);
+    }
+  });
+
   it("refuses an expired link, a made-up one and a malformed one", async () => {
     const { email } = await signUp("expo");
     const token = await linkFor(email, "verify-email");
