@@ -1,5 +1,6 @@
 import { type DynamicModule, Module } from "@nestjs/common";
 import { CacheModule } from "./common/cache.module.js";
+import { MailModule } from "./common/mail/mail.module.js";
 import { ConfigModule } from "./config/config.module.js";
 import { type Env } from "./config/env.js";
 import { DatabaseModule } from "./database/database.module.js";
@@ -22,6 +23,7 @@ export class AppModule {
         ConfigModule.forRoot(env),
         DatabaseModule,
         CacheModule,
+        MailModule,
         HealthModule,
         AuthModule,
         ReferenceModule,
