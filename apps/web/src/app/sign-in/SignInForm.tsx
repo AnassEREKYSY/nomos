@@ -1,6 +1,7 @@
 "use client";
 
 import { signInSchema } from "@nomos/shared";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { type FormEvent, useState } from "react";
 import { Alert } from "@/components/Alert";
@@ -45,7 +46,14 @@ export function SignInForm() {
         <p className={styles.lead}>Sign in to send your invoices and see who owes you.</p>
       </div>
       <Field label="Email" name="email" type="email" autoComplete="email" required />
-      <Field label="Password" name="password" type="password" autoComplete="current-password" required />
+      <Field
+        label="Password"
+        name="password"
+        type="password"
+        autoComplete="current-password"
+        required
+        aside={<Link href="/forgot-password">Forgot password?</Link>}
+      />
       <Button type="submit" full disabled={pending}>
         {pending ? "Signing in…" : "Sign in"}
       </Button>

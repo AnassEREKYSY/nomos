@@ -4,7 +4,15 @@ import { buildCsp, newNonce } from "./lib/csp";
 /** The API names it __Host-nomos_session in production (HTTPS only) and nomos_session elsewhere. */
 const SESSION_COOKIES = ["__Host-nomos_session", "nomos_session"];
 // The two email-link pages work without a session: the link may open in another browser.
-const PUBLIC_PATHS = new Set(["/sign-in", "/sign-up", "/verify-email", "/unlock"]);
+const PUBLIC_PATHS = new Set([
+  "/sign-in",
+  "/sign-up",
+  "/verify-email",
+  "/unlock",
+  "/change-email",
+  "/forgot-password",
+  "/reset-password",
+]);
 
 /** Read at runtime, so one built image works in every environment. */
 function apiOrigin(): string {
