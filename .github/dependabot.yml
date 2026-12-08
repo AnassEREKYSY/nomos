@@ -1,0 +1,16 @@
+# Base images are pinned by digest (Dockerfiles, production compose): Dependabot proposes the new digest when the
+# tag moves, so security fixes in node, postgres and redis arrive as a reviewed PR, never silently.
+version: 2
+updates:
+  - package-ecosystem: docker
+    directories: ["/apps/api", "/apps/web"]
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker-compose
+    directory: "/deploy"
+    schedule:
+      interval: weekly
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: monthly

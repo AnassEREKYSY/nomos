@@ -2,7 +2,7 @@
 # The API and the background worker: one image, two commands. Build from the repository root:
 #   docker build -f apps/api/Dockerfile -t nomos-api .
 
-FROM node:22-alpine AS base
+FROM node:22-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS base
 ENV PNPM_HOME=/pnpm PATH=/pnpm:$PATH NEXT_TELEMETRY_DISABLED=1
 RUN corepack enable
 WORKDIR /repo
@@ -24,7 +24,7 @@ RUN --mount=type=cache,id=pnpm,target=/pnpm/store pnpm --filter @nomos/api deplo
  && rm -rf /out/src /out/test \
  && cp -r apps/api/dist apps/api/drizzle apps/api/assets /out/
 
-FROM node:22-alpine AS runtime
+FROM node:22-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS runtime
 LABEL org.opencontainers.image.source=https://github.com/AnassEREKYSY/nomos
 ENV NODE_ENV=production
 WORKDIR /app

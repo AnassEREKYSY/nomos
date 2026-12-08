@@ -200,11 +200,7 @@ jobs:
         with:
           node-version-file: .nvmrc
       - run: pnpm audit --prod --audit-level high
-      - name: Base image digests (temporary, to pin them)
-        run: |
-          for image in node:22-alpine postgres:17-alpine redis:7-alpine; do
-            echo "$image $(docker buildx imagetools inspect "$image" --format '{{json .Manifest.Digest}}')"
-          done
+
 
   docker:
     name: Docker images, production stack, load test
