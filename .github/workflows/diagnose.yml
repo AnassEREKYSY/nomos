@@ -1,6 +1,7 @@
-# One-off, read-only: what the deploy needs to know about the server. Runs on pushes to this branch only.
-# The repository is public, so it prints yes/no answers and versions, nothing about the other apps.
-name: Server check (read-only)
+# One-off, read-only look at how the server publishes its apps. Runs on pushes to this branch only.
+# The repository is public: the server's answer is encrypted on the runner with a public key whose private half
+# never leaves the maintainer's workspace, so this log only ever shows ciphertext.
+name: Server check (read-only, encrypted)
 on:
   push:
     branches: [ops/diagnose]
@@ -19,32 +20,52 @@ jobs:
           printf '%s\n' "$KEY" > ~/.ssh/id && chmod 600 ~/.ssh/id
           ssh-keyscan -T 10 "$HOST" 2>/dev/null > ~/.ssh/known_hosts
           test -s ~/.ssh/known_hosts
-      - name: Check
+      - name: Look (read-only), encrypt the answer
         env:
           HOST: ${{ secrets.VPS_HOST }}
           USER_: ${{ secrets.VPS_USER }}
         run: |
-          ssh -i ~/.ssh/id -o BatchMode=yes "$USER_@$HOST" 'bash -s' <<'SCRIPT'
-          yn() { if "$@" >/dev/null 2>&1; then echo yes; else echo no; fi; }
-          port_used() { ss -ltnH "( sport = :$1 )" 2>/dev/null | grep -q . && echo used || echo free; }
-          echo "os: $(. /etc/os-release && echo "$PRETTY_NAME"), $(nproc) cpu, $(free -m | awk '/Mem:/{print $2" MB ram, "$7" MB available"}')"
-          echo "disk free on /: $(df -h / | awk 'NR==2{print $4}')"
-          echo "passwordless sudo: $(yn sudo -n true)"
-          echo "docker: $(docker --version 2>/dev/null || echo missing)"
-          echo "docker compose: $(docker compose version --short 2>/dev/null || echo missing)"
-          echo "docker without sudo: $(yn docker info)"
-          echo "nginx on the host: $(systemctl is-active nginx 2>/dev/null || echo missing) ($(nginx -v 2>&1 | head -1))"
-          echo "nginx config valid now: $(yn sudo -n nginx -t)"
-          echo "sites-enabled layout: $(yn test -d /etc/nginx/sites-enabled)"
-          echo "certbot: $(certbot --version 2>&1 | head -1 || echo missing)"
-          echo "certificate for nomos already: $(yn sudo -n test -d /etc/letsencrypt/live/nomos.anasserekysy.com)"
-          echo "certbot account registered: $(yn sudo -n sh -c 'ls /etc/letsencrypt/accounts/*/directory/* >/dev/null')"
-          for p in 80 443 3100 4100; do echo "port $p: $(port_used $p)"; done
-          clash=no
-          for n in $(docker network ls -q 2>/dev/null); do
-            docker network inspect -f '{{range .IPAM.Config}}{{.Subnet}} {{end}}' "$n" 2>/dev/null | grep -q '^172\.31\.250\.' && clash=yes
+          cat > pub.pem <<'PEM'
+          -----BEGIN PUBLIC KEY-----
+          MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAnVUp/CsmvjqRBKzTXN5Q
+          gf10LtccwhgRbRfEcjKUX14PQDeSwS0SE6nrY83pAp4HbL9J5Dxp3miDOy2lSg1C
+          zXmLwyiDgsbr9h39j+zABs3yAV8s0LKGlZSt10fnQcU/mdhZN+tKe2KjxTnPCb1D
+          Yt08DTmD/dGIlCpQv0YCtq3masHsTjgDl5t90OPjgyTv7ytN1ip26i6q6FWjvESU
+          jpt6ZnxXy50ENt3awioQcFOelmDg8Z7Li/AMlm54ntAaCsrHh8mSk4/2kQPBYAkZ
+          HKnt3NmlPKkzIheidMvpB7TO0LBaIivktxlpnPJdkRjAb1fMytlpqgi8udyxlr74
+          FYp/k8HR6sK1zW0pOOxS71dPEmqlMhX1WhTAJ3sl9w9AqPeiFuWRhjtpxbwAtsOF
+          KQ15v8BdxOrw5L67d4+H4pK+7DVqQYNiUxL5gmeKaFj/0okaa7J1Vi/uy7TBeF95
+          1jCZGXdRY1Fv1yzp6ZVDeSgSU+fY57nQ25s67nrPWCNnAgMBAAE=
+          -----END PUBLIC KEY-----
+          PEM
+          ssh -i ~/.ssh/id -o BatchMode=yes "$USER_@$HOST" 'bash -s' > answer.txt 2>&1 <<'SCRIPT' || true
+          echo "== containers (name | image | ports | networks)"
+          docker ps --format '{{.Names}} | {{.Image}} | {{.Ports}} | {{.Networks}}'
+          echo "== compose projects"
+          docker ps --format '{{.Label "com.docker.compose.project"}} {{.Label "com.docker.compose.project.working_dir"}}' | sort -u
+          for c in $(docker ps -q); do
+            if docker port "$c" 2>/dev/null | grep -qE '^(80|443)/tcp'; then
+              echo "== proxy: $(docker inspect -f '{{.Name}} {{.Config.Image}}' "$c")"
+              docker inspect -f 'mounts: {{range .Mounts}}{{.Source}}->{{.Destination}} {{end}}' "$c"
+              docker inspect -f 'cmd: {{json .Config.Cmd}} entrypoint: {{json .Config.Entrypoint}}' "$c"
+              docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$c" | cut -d= -f1 | tr '\n' ' '; echo
+              echo "-- its config, server and routing lines only"
+              docker exec "$c" sh -c 'nginx -T 2>/dev/null || cat /etc/caddy/Caddyfile 2>/dev/null || cat /etc/traefik/traefik.yml 2>/dev/null'                 | grep -nE 'server_name|listen|proxy_pass|location|include|ssl_certificate |reverse_proxy|\{$|^[a-z0-9.-]+\.[a-z]+ ' | head -120
+            fi
           done
-          echo "subnet 172.31.250.0/24 already used: $clash"
-          echo "/opt writable without sudo: $(yn test -w /opt)"
-          echo "ufw: $(sudo -n ufw status 2>/dev/null | head -1 || echo unknown)"
+          echo "== labels and env names that point a container at the proxy"
+          for c in $(docker ps -q); do
+            n=$(docker inspect -f '{{.Name}}' "$c")
+            docker inspect -f '{{range $k, $v := .Config.Labels}}{{println $k "=" $v}}{{end}}' "$c" | grep -E '^(traefik|caddy)' | sed "s|^|$n |"
+            docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$c" | grep -E '^(VIRTUAL_|LETSENCRYPT_)' | sed "s|^|$n |"
+          done
+          echo "== docker networks"
+          docker network ls --format '{{.Name}} {{.Driver}}'
           SCRIPT
+          k=$(openssl rand -hex 32)
+          openssl enc -aes-256-cbc -pbkdf2 -salt -pass "pass:$k" -in answer.txt -out answer.enc
+          printf '%s' "$k" | openssl pkeyutl -encrypt -pubin -inkey pub.pem -pkeyopt rsa_padding_mode:oaep -out key.enc
+          rm -f answer.txt
+          echo "---KEY---"; base64 -w0 key.enc; echo
+          echo "---DATA---"; base64 -w0 answer.enc; echo
+          echo "---END---"
