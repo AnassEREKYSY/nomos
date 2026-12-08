@@ -280,8 +280,9 @@ export class AuthRepository {
           .set({ revokedAt: new Date() })
           .where(and(eq(sessions.userId, token.userId), isNull(sessions.revokedAt)));
         await this.cancelAccountLinks(token.userId, tx);
-        // After two moves (a → b → c) the second way back went to b, which may be the attacker's own address:
-        // once the owner is back, every other way back on this account dies.
+        // After two moves (a → b → c) the second way back went to b, which may be the attacker's own address.
+        // Only links issued after this one die: an earlier link always went to an earlier holder of the account,
+        // so the owner's way back survives an attacker using theirs first. Compared in SQL to keep microseconds.
         await tx
           .update(emailTokens)
           .set({ usedAt: new Date() })
@@ -290,6 +291,10 @@ export class AuthRepository {
               eq(emailTokens.userId, token.userId),
               eq(emailTokens.purpose, "revert_email"),
               isNull(emailTokens.usedAt),
+              gt(
+                emailTokens.createdAt,
+                sql`(SELECT created_at FROM email_tokens WHERE token_hash = ${tokenHash})`,
+              ),
             ),
           );
         return token.userId;

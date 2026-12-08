@@ -366,6 +366,36 @@ describe.skipIf(!ownerUrl)("profile (integration)", () => {
       expect((await signIn(email, NEW_PASSWORD, 14)).statusCode).toBe(200);
     });
 
+    it("after two moves, the attacker using their way back first doesn't spend the owner's", async () => {
+      const { email, cookie } = await signUp("racefirst");
+      const attacker = cookieOf(await signIn(email, PASSWORD, 16));
+      const b = `rb-${Date.now()}@profile.fr`;
+      const c = `rc-${Date.now()}@profile.fr`;
+      await call("POST", "/auth/me/email", attacker, { email: b, currentPassword: PASSWORD });
+      await call("POST", "/auth/change-email", undefined, { token: await linkFor(b, "change-email") });
+      await call("POST", "/auth/me/email", attacker, { email: c, currentPassword: PASSWORD });
+      const toOwner = await linkFor(email, "secure-account");
+      const toB = await linkFor(b, "secure-account");
+
+      expect(
+        (
+          await call("POST", "/auth/secure-account", undefined, {
+            token: toB,
+            newPassword: "the attacker again",
+          })
+        ).statusCode,
+      ).toBe(204);
+      const attackerAgain = cookieOf(await signIn(b, "the attacker again", 17));
+      expect(
+        (await call("POST", "/auth/secure-account", undefined, { token: toOwner, newPassword: NEW_PASSWORD }))
+          .statusCode,
+      ).toBe(204);
+      expect((await call("GET", "/auth/me", attackerAgain)).statusCode).toBe(401);
+      expect((await call("GET", "/auth/me", cookie)).statusCode).toBe(401);
+      expect((await signIn(email, NEW_PASSWORD, 18)).json().user.email).toBe(email);
+      expect((await signIn(b, "the attacker again", 19)).statusCode).toBe(401);
+    });
+
     it("after two moves, the owner's way back also kills the one that went to the middle address", async () => {
       const { email, cookie } = await signUp("twomoves");
       const b = `b-${Date.now()}@profile.fr`;
