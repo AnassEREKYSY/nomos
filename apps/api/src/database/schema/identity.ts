@@ -119,6 +119,7 @@ export const emailTokens = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
     purpose: text("purpose").$type<"verify" | "unlock">().notNull(),
+    email: citext("email").notNull(),
     tokenHash: text("token_hash").notNull().unique("email_tokens_token_hash_uq"),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     usedAt: timestamp("used_at", { withTimezone: true }),

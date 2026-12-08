@@ -134,6 +134,7 @@ export class AuthRepository {
   async createEmailToken(token: {
     userId: string;
     purpose: "verify" | "unlock";
+    email: string;
     tokenHash: string;
     expiresAt: Date;
   }): Promise<void> {
@@ -154,7 +155,10 @@ export class AuthRepository {
     return row?.count ?? 0;
   }
 
-  /** Uses a token once, in one statement: two clicks at the same moment can't both succeed. */
+  /**
+   * Uses a token once, in one statement: two clicks at the same moment can't both succeed. The account must still
+   * have the address the link was sent to.
+   */
   async useEmailToken(purpose: "verify" | "unlock", tokenHash: string): Promise<string | null> {
     const rows = await this.db
       .update(emailTokens)
@@ -165,10 +169,19 @@ export class AuthRepository {
           eq(emailTokens.purpose, purpose),
           isNull(emailTokens.usedAt),
           gt(emailTokens.expiresAt, sql`now()`),
+          sql`${emailTokens.email} = (SELECT ${users.email} FROM ${users} WHERE ${users.id} = ${emailTokens.userId})`,
         ),
       )
       .returning({ userId: emailTokens.userId });
     return rows[0]?.userId ?? null;
+  }
+
+  /** Serialises verification requests of one user until the transaction ends, so the hourly limit is exact. */
+  async withUserLock<T>(userId: string, work: () => Promise<T>): Promise<T> {
+    return this.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`verify:${userId}`}, 0))`);
+      return work();
+    });
   }
 
   async markEmailVerified(userId: string): Promise<void> {

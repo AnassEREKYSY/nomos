@@ -28,11 +28,15 @@ function render(
   return { text, html };
 }
 
-export function verificationEmail(fullName: string, url: string): AccountEmail {
+/**
+ * No name in it: the address isn't proven yet, and the name is whatever was typed at sign-up. Anyone can sign up
+ * with a stranger's address, so nothing they typed may reach that stranger from Nomos's sender.
+ */
+export function verificationEmail(url: string): AccountEmail {
   return {
     subject: "Confirm your email for Nomos",
     ...render(
-      `Hello ${fullName},`,
+      "Hello,",
       ["Confirm this address to let Nomos send payment reminders to your clients for you."],
       { label: "Confirm my email", url },
       "The link works once, for 24 hours. If you didn't create a Nomos account, ignore this email.",

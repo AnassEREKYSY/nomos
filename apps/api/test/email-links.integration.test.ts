@@ -60,7 +60,7 @@ describe.skipIf(!ownerUrl)("email links (integration)", () => {
   async function linkFor(to: string, path: "verify-email" | "unlock"): Promise<string> {
     let token = "";
     await vi.waitFor(() => {
-      const email = mailer.sent.filter((e) => e.to === to && e.text.includes(`/${path}?token=`)).at(-1);
+      const email = mailer.sent.filter((e) => e.to === to && e.text.includes(`/${path}#token=`)).at(-1);
       expect(email).toBeDefined();
       token = /token=([A-Za-z0-9_-]{43})/.exec(email?.text ?? "")?.[1] ?? "";
     });
@@ -111,13 +111,60 @@ describe.skipIf(!ownerUrl)("email links (integration)", () => {
     const token = await linkFor(email, "verify-email");
     const sent = mailer.sent.find((e) => e.to === email);
     expect(sent?.subject).toBe("Confirm your email for Nomos");
-    expect(sent?.text).toContain(`${ORIGIN}/verify-email?token=`);
+    expect(sent?.text).toContain(`${ORIGIN}/verify-email#token=`);
 
     expect((await call("POST", "/auth/verify-email", { token })).statusCode).toBe(204);
     expect((await call("GET", "/auth/me", undefined, cookie)).json().user.emailVerified).toBe(true);
     const again = await call("POST", "/auth/verify-email", { token });
     expect(again.statusCode).toBe(400);
     expect(again.json().message).toMatch(/expired or was already used/);
+  });
+
+  it("never puts what was typed at sign-up into the email: the address isn't proven yet", async () => {
+    const email = `bait-${Date.now()}@links.fr`;
+    await app.inject({
+      method: "POST",
+      url: "/api/v1/auth/sign-up",
+      remoteAddress: `10.33.${testNumber}.9`,
+      headers: { origin: ORIGIN },
+      payload: { email, password: PASSWORD, fullName: "Your parcel is held, pay at evil.example" },
+    });
+    await linkFor(email, "verify-email");
+    const sent = mailer.sent.find((e) => e.to === email);
+    expect(sent?.text).not.toContain("evil.example");
+    expect(sent?.html).not.toContain("evil.example");
+    expect(sent?.text.startsWith("Hello,")).toBe(true);
+  });
+
+  it("puts the token after #, so no server ever logs it", async () => {
+    const { email } = await signUp("frag");
+    await linkFor(email, "verify-email");
+    const sent = mailer.sent.find((e) => e.to === email);
+    expect(sent?.text).toMatch(/\/verify-email#token=[A-Za-z0-9_-]{43}/);
+    expect(sent?.text).not.toContain("?token=");
+  });
+
+  it("a link stops working if the account's address changed since it was sent", async () => {
+    const { email } = await signUp("moved");
+    const token = await linkFor(email, "verify-email");
+    await admin("UPDATE users SET email = $1 WHERE email = $2", [
+      `moved-elsewhere-${Date.now()}@links.fr`,
+      email,
+    ]);
+    expect((await call("POST", "/auth/verify-email", { token })).statusCode).toBe(400);
+  });
+
+  it("holds the hourly limit when new links are asked for at the same moment", async () => {
+    const { email, cookie } = await signUp("burst");
+    await linkFor(email, "verify-email");
+    const codes = (
+      await Promise.all(
+        [1, 2, 3, 4, 5].map(() => call("POST", "/auth/verify-email/resend", undefined, cookie)),
+      )
+    ).map((r) => r.statusCode);
+    expect(codes.filter((c) => c === 204)).toHaveLength(VERIFY_EMAILS_PER_HOUR - 1);
+    expect(codes.filter((c) => c === 429)).toHaveLength(5 - (VERIFY_EMAILS_PER_HOUR - 1));
+    expect(mailer.sent.filter((e) => e.to === email)).toHaveLength(VERIFY_EMAILS_PER_HOUR);
   });
 
   it("refuses an expired link, a made-up one and a malformed one", async () => {

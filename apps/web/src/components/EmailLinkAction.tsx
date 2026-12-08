@@ -1,8 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Alert } from "@/components/Alert";
 import { Button } from "@/components/Button";
 import styles from "@/components/Form.module.css";
@@ -37,7 +36,15 @@ const COPY = {
  */
 export function EmailLinkAction({ kind }: { kind: keyof typeof COPY }) {
   const copy = COPY[kind];
-  const token = useSearchParams().get("token") ?? "";
+  // The link carries the token after "#", which no server ever receives or logs. Read once the page runs.
+  const [token, setToken] = useState<string | null>(null);
+  useEffect(() => {
+    const read = () => setToken(new URLSearchParams(window.location.hash.slice(1)).get("token") ?? "");
+    read();
+    // A new link opened in the same tab changes only the part after "#": no reload, so listen for it.
+    window.addEventListener("hashchange", read);
+    return () => window.removeEventListener("hashchange", read);
+  }, []);
   const [state, setState] = useState<"idle" | "working" | "done">("idle");
   const [error, setError] = useState<string | null>(null);
 
@@ -75,7 +82,7 @@ export function EmailLinkAction({ kind }: { kind: keyof typeof COPY }) {
         <h1 className={styles.title}>{copy.title}</h1>
         <p className={styles.lead}>{copy.lead}</p>
       </div>
-      {token ? (
+      {token === null ? null : token ? (
         <Button type="button" full disabled={state === "working"} onClick={() => void run()}>
           {state === "working" ? copy.working : copy.action}
         </Button>

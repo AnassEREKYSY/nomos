@@ -4,6 +4,8 @@ CREATE TABLE "email_tokens" (
   "id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
   "user_id" uuid NOT NULL REFERENCES "users"("id") ON DELETE CASCADE,
   "purpose" text NOT NULL,
+  -- The address the link was sent to: using it checks the account still has that address.
+  "email" citext NOT NULL,
   "token_hash" text NOT NULL,
   "expires_at" timestamp with time zone NOT NULL,
   "used_at" timestamp with time zone,

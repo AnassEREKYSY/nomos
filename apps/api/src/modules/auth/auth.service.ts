@@ -28,6 +28,13 @@ const UNLOCK_TTL_MS = 60 * 60 * 1000;
 export const VERIFY_EMAILS_PER_HOUR = 3;
 const BAD_LINK = "This link has expired or was already used";
 
+interface PendingLink {
+  purpose: "verify" | "unlock";
+  token: string;
+  email: string;
+  fullName: string;
+}
+
 export interface ClientInfo {
   ipAddress: string | null;
   userAgent: string | null;
@@ -63,7 +70,9 @@ export class AuthService {
     if (!user) throw new ConflictException("An account already exists with this email");
     const session = await this.issueSession(user, client);
     // Not awaited: a slow provider must not hold the sign-up. A failure is logged; the user can ask again.
-    if (this.mailer.ready) void this.sendVerification(user.id).catch(() => undefined);
+    if (this.mailer.ready) {
+      void this.sendVerification(user.id).catch((error: unknown) => this.backgroundFailed("verify", error));
+    }
     return session;
   }
 
@@ -71,18 +80,22 @@ export class AuthService {
   async requestVerification(user: SessionUser): Promise<void> {
     if (user.emailVerified) throw new ConflictException("This email is already confirmed");
     if (!this.mailer.ready) throw new ServiceUnavailableException("This server can't send email yet");
-    const sent = await this.repository.emailTokensSince(
-      user.id,
-      "verify",
-      new Date(Date.now() - 60 * 60 * 1000),
-    );
-    if (sent >= VERIFY_EMAILS_PER_HOUR) {
-      throw new HttpException(
-        "A few links were sent already: check your inbox, or try again in an hour",
-        HttpStatus.TOO_MANY_REQUESTS,
+    // Counted and recorded under a per-user lock, so parallel requests can't pass the limit together.
+    const link = await this.repository.withUserLock(user.id, async () => {
+      const sent = await this.repository.emailTokensSince(
+        user.id,
+        "verify",
+        new Date(Date.now() - 60 * 60 * 1000),
       );
-    }
-    await this.sendVerification(user.id);
+      if (sent >= VERIFY_EMAILS_PER_HOUR) {
+        throw new HttpException(
+          "A few links were sent already: check your inbox, or try again in an hour",
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
+      }
+      return this.recordLink(user.id, "verify", VERIFY_TTL_MS);
+    });
+    if (link) await this.deliverLink(link, (url) => verificationEmail(url));
   }
 
   async verifyEmail(token: string): Promise<void> {
@@ -99,43 +112,59 @@ export class AuthService {
   }
 
   private async sendVerification(userId: string): Promise<void> {
-    await this.sendLink(userId, "verify", VERIFY_TTL_MS, (name, url) => verificationEmail(name, url));
+    const link = await this.recordLink(userId, "verify", VERIFY_TTL_MS);
+    if (link) await this.deliverLink(link, (url) => verificationEmail(url));
   }
 
-  private async sendLink(
+  private async sendUnlock(userId: string): Promise<void> {
+    const link = await this.recordLink(userId, "unlock", UNLOCK_TTL_MS);
+    if (link) await this.deliverLink(link, (url) => unlockEmail(link.fullName, url, LOCK_MINUTES));
+  }
+
+  /** Stores a new single-use token for the account's current address; the raw token only goes in the email. */
+  private async recordLink(
     userId: string,
     purpose: "verify" | "unlock",
     ttlMs: number,
-    build: (fullName: string, url: string) => { subject: string; text: string; html: string },
-  ): Promise<void> {
+  ): Promise<PendingLink | null> {
     const contact = await this.repository.userContact(userId);
-    if (!contact) return;
+    if (!contact) return null;
     const token = newSessionToken();
     await this.repository.createEmailToken({
       userId,
       purpose,
+      email: contact.email,
       tokenHash: hashSessionToken(token),
       expiresAt: new Date(Date.now() + ttlMs),
     });
-    const path = purpose === "verify" ? "verify-email" : "unlock";
-    const email = build(
-      contact.fullName,
-      `${this.env.WEB_ORIGIN ?? "http://localhost:3000"}/${path}?token=${token}`,
-    );
+    return { purpose, token, email: contact.email, fullName: contact.fullName };
+  }
+
+  /**
+   * The token goes after "#": browsers never send that part to any server, so it stays out of every access log,
+   * the shared reverse proxy's included. The page reads it and posts it.
+   */
+  private async deliverLink(
+    link: PendingLink,
+    build: (url: string) => { subject: string; text: string; html: string },
+  ): Promise<void> {
+    const path = link.purpose === "verify" ? "verify-email" : "unlock";
+    const email = build(`${this.env.WEB_ORIGIN ?? "http://localhost:3000"}/${path}#token=${link.token}`);
     try {
-      await this.mailer.send({
-        to: contact.email,
-        fromName: "Nomos",
-        replyTo: null,
-        attachments: [],
-        ...email,
-      });
+      await this.mailer.send({ to: link.email, fromName: "Nomos", replyTo: null, attachments: [], ...email });
     } catch (error) {
-      this.logger.warn(`Could not send the ${purpose} email: ${safeErrorText(error)}`);
+      this.logger.warn(`Could not send the ${link.purpose} email: ${safeErrorText(error)}`);
       // The provider is down or refused: a plain answer, not a 500. The link that never left is still counted.
       throw new ServiceUnavailableException(
         "Couldn't send the email right now. Please try again in a few minutes.",
       );
+    }
+  }
+
+  /** Background sends: delivery failures are logged in deliverLink, this logs what fails before it. */
+  private backgroundFailed(purpose: "verify" | "unlock", error: unknown): void {
+    if (!(error instanceof ServiceUnavailableException)) {
+      this.logger.warn(`Could not prepare the ${purpose} email: ${safeErrorText(error)}`);
     }
   }
 
@@ -153,9 +182,9 @@ export class AuthService {
         await this.repository.lockAccount(facts.userId, LOCK_MINUTES);
         // The owner gets a way back in. Not awaited, so the answer takes the same time as any other failure.
         if (this.mailer.ready) {
-          void this.sendLink(facts.userId, "unlock", UNLOCK_TTL_MS, (name, url) =>
-            unlockEmail(name, url, LOCK_MINUTES),
-          ).catch(() => undefined);
+          void this.sendUnlock(facts.userId).catch((error: unknown) =>
+            this.backgroundFailed("unlock", error),
+          );
         }
       }
       throw new UnauthorizedException(INVALID_CREDENTIALS);
