@@ -208,6 +208,13 @@ export function withVatLiability(rules: ResolvedRules, country: ResolvedRules): 
       defaultRateCode: country.vat.defaultRateCode,
       exemptionMentionKey: null,
     },
+    // An invoice that charges VAT must carry the seller's VAT number.
+    company: {
+      ...rules.company,
+      requiredFields: rules.company.requiredFields.includes("vatNumber")
+        ? rules.company.requiredFields
+        : [...rules.company.requiredFields, "vatNumber"],
+    },
     mentions: rules.mentions.filter((m) => m.key !== exemption),
     thresholds: rules.thresholds.filter(
       (t) => t.effect !== "vat_next_year" && t.effect !== "vat_immediately",

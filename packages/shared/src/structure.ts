@@ -59,6 +59,8 @@ export interface CompanyStructure {
   legalFormOptions: LegalFormOption[];
   /** The earliest date a change can take effect: today, or later than the last document issued. */
   earliestFrom: string;
+  /** Whether the company details carry a VAT number: required once VAT is charged. */
+  hasVatNumber: boolean;
   /** Products still at 0 %: they would put 0 % VAT on the next invoices. */
   productsWithoutVat: number;
   history: StructureChange[];
@@ -74,6 +76,8 @@ export interface MeasuredThreshold {
   currentMinor: number;
   /** Cashed last year, before VAT. */
   previousMinor: number;
+  /** The day this year's payments went past it, if they did. */
+  crossedOn?: string | null;
   activity?: CompanyActivity;
   effect?: "leave_regime" | "vat_next_year" | "vat_immediately";
   exitTo?: string;
@@ -81,7 +85,16 @@ export interface MeasuredThreshold {
 
 export type StructureAdvice =
   | { kind: "choose_activity"; level: "info" }
-  | { kind: "vat_now"; level: "danger"; thresholdKey: string; amountMinor: number; from: string }
+  | {
+      kind: "vat_now";
+      level: "danger";
+      thresholdKey: string;
+      amountMinor: number;
+      from: string;
+      /** The day this year's payments went past the threshold: VAT was due from then. */
+      crossedOn: string | null;
+    }
+  | { kind: "vat_since_last_year"; level: "danger"; thresholdKey: string; amountMinor: number; from: string }
   | {
       kind: "vat_since_january";
       level: "danger";
@@ -138,15 +151,25 @@ export function structureAdvice(input: AdviceInput): StructureAdvice[] {
   const nextJanuary = `${input.year + 1}-01-01`;
 
   if (!input.vatCharged && !input.vatScheduled) {
-    const immediate = known.find((t) => t.effect === "vat_immediately" && t.currentMinor > t.amountMinor);
+    const major = known.find((t) => t.effect === "vat_immediately");
     const base = known.find((t) => t.effect === "vat_next_year");
-    if (immediate) {
+    if (major && major.previousMinor > major.amountMinor) {
+      // Last year went past the higher threshold: VAT started during last year.
+      advice.push({
+        kind: "vat_since_last_year",
+        level: "danger",
+        thresholdKey: major.key,
+        amountMinor: major.amountMinor,
+        from: input.today,
+      });
+    } else if (major && major.currentMinor > major.amountMinor) {
       advice.push({
         kind: "vat_now",
         level: "danger",
-        thresholdKey: immediate.key,
-        amountMinor: immediate.amountMinor,
+        thresholdKey: major.key,
+        amountMinor: major.amountMinor,
         from: input.today,
+        crossedOn: major.crossedOn ?? null,
       });
     } else if (base && base.previousMinor > base.amountMinor) {
       advice.push({

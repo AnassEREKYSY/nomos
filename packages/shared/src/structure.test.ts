@@ -133,9 +133,11 @@ describe("structureAdvice", () => {
   });
 
   it("VAT from today past the higher threshold", () => {
-    expect(structureAdvice({ ...base, thresholds: measured(4_200_000) })[0]).toMatchObject({
+    const crossed = measured(4_200_000).map((t) => ({ ...t, crossedOn: "2026-09-03" }));
+    expect(structureAdvice({ ...base, thresholds: crossed })[0]).toMatchObject({
       kind: "vat_now",
       from: "2026-10-12",
+      crossedOn: "2026-09-03",
     });
   });
 
@@ -144,6 +146,16 @@ describe("structureAdvice", () => {
       kind: "vat_since_january",
       year: 2026,
     });
+  });
+
+  it("VAT started during last year when last year passed the higher threshold", () => {
+    expect(structureAdvice({ ...base, thresholds: measured(0, 4_200_000) })[0]).toMatchObject({
+      kind: "vat_since_last_year",
+    });
+  });
+
+  it("a VAT liability requires the VAT number", () => {
+    expect(withVatLiability(micro, country).company.requiredFields).toContain("vatNumber");
   });
 
   it("nothing about VAT once it is charged or scheduled", () => {

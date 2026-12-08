@@ -209,6 +209,7 @@ describe.skipIf(!ownerUrl)("business structure (integration)", () => {
         thresholdKey: "vat_franchise_services_major",
         amountMinor: 4_125_000,
         from: today(),
+        crossedOn: today(),
       },
     ]);
     await call("POST", `/companies/${a.companyId}/structure/vat`, a, { from: today() });
@@ -281,6 +282,31 @@ describe.skipIf(!ownerUrl)("business structure (integration)", () => {
         (await call("POST", `/companies/${a.companyId}/structure/vat`, a, { from: today() })).statusCode,
       ).toBe(409);
       expect((await call("DELETE", `/companies/${a.companyId}/structure/vat`, a)).statusCode).toBe(409);
+    });
+
+    it("once VAT is charged, an invoice needs the VAT number", async () => {
+      const a = await account();
+      await admin.query("UPDATE companies SET vat_number = NULL WHERE id = $1", [a.companyId]);
+      expect((await structure(a)).hasVatNumber).toBe(false);
+      await invoice(a); // without VAT, no VAT number needed
+      await call("POST", `/companies/${a.companyId}/structure/vat`, a, { from: today() });
+      const draft = await call("POST", `/companies/${a.companyId}/invoices`, a, {
+        clientId: a.clientId,
+        lines: [LINE],
+      });
+      const res = await call("POST", `/companies/${a.companyId}/invoices/${draft.json().id}/issue`, a);
+      expect(res.statusCode).toBe(422);
+      expect(res.json().issues.map((i: { field: string }) => i.field)).toEqual(["company.vatNumber"]);
+      expect((await call("GET", `/companies/${a.companyId}/profile`, a)).json().missingFields).toEqual([
+        "vatNumber",
+      ]);
+    });
+
+    it("says when the higher threshold was crossed", async () => {
+      const a = await account();
+      await call("PUT", `/companies/${a.companyId}/structure/activity`, a, { activity: "services" });
+      await invoice(a, [{ ...LINE, quantity: "42" }], today());
+      expect((await overview(a)).advice[0]).toMatchObject({ kind: "vat_now", crossedOn: today() });
     });
 
     it("never from a past date, nor more than two years ahead", async () => {

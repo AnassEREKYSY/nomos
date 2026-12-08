@@ -83,6 +83,7 @@ export class StructureService {
           .filter((f) => f.category === current.category && f.id !== current.id)
           .map(option),
         earliestFrom: today,
+        hasVatNumber: Boolean(company.vatNumber),
         productsWithoutVat: withoutVat?.count ?? 0,
         history: await this.history(tx, companyId),
       };
@@ -210,6 +211,7 @@ export class StructureService {
         nextLegalFormFrom: companies.nextLegalFormFrom,
         vatLiableFrom: companies.vatLiableFrom,
         activity: companies.activity,
+        vatNumber: companies.vatNumber,
         timeZone: countries.timeZone,
       })
       .from(companies)

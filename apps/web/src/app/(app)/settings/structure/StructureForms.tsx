@@ -188,6 +188,9 @@ function ActivityForm({
         <legend className={docs.sectionTitle}>What you mostly do</legend>
         <p className={docs.note}>
           Ceilings and VAT thresholds differ for goods and services. Nomos watches the ones of your activity.
+          If you do both, pick sales: Nomos doesn’t yet track the services part separately, so check it with
+          your accountant. In your first year, the micro ceiling is reduced to the share of the year you were
+          in business.
         </p>
         <div className={styles.choices}>
           <label className={styles.choice}>
@@ -302,13 +305,20 @@ function VatForm({
           defaultValue={suggestedFrom ?? structure.vatLiableFrom ?? structure.today}
           required
         />
+        {!structure.hasVatNumber ? (
+          <Alert>
+            Add your VAT number in Company details: an invoice that charges VAT must show it, so Nomos won’t
+            issue one without it.
+          </Alert>
+        ) : null}
         {products > 0 ? (
           <label className={styles.check}>
             <input type="checkbox" name="applyStandardRate" defaultChecked />
             <span>
-              Give the standard rate to your {products} product{products > 1 ? "s" : ""} at 0 % and to the
+              Give the standard rate to all {products} product{products > 1 ? "s" : ""} at 0 %, and to the 0 %
               lines of your drafts, so the next invoices don’t go out at 0 %. They charge it only from the
-              date above.
+              date above. Untick if some are at 0 % on purpose (exports, exempt training…) and set rates one
+              by one.
             </span>
           </label>
         ) : null}

@@ -35,7 +35,46 @@ GRANT SELECT, INSERT ON structure_changes TO nomos_app;
 --> statement-breakpoint
 -- France, micro-entrepreneur: what each ceiling does, the activity it limits, and the higher VAT thresholds
 -- ("seuils majorés", VAT due from the day they are crossed). Production only runs migrations; a fresh database
--- gets the same data from the seed (france.ts), which runs after this and finds no row to update here.
+-- gets the same data from the seed (france.ts), which runs after this and finds nothing to version here.
+--
+-- A new version of the rules, valid from today: the current one closes today, so invoices already issued keep
+-- pointing at the rules they were issued under (rule_set_ids). Two statements, so the exclusion constraint on
+-- periods sees the closed row before the new one arrives.
+UPDATE rule_sets rs SET valid_to = current_date
+FROM legal_forms lf
+WHERE lf.id = rs.legal_form_id AND lf.country_code = 'FR' AND lf.code = 'micro' AND rs.region_id IS NULL
+  AND rs.valid_to IS NULL AND rs.valid_from < current_date;
+--> statement-breakpoint
+INSERT INTO rule_sets (country_code, region_id, legal_form_id, valid_from, valid_to, data, sources, version)
+SELECT rs.country_code, NULL, rs.legal_form_id, current_date, NULL,
+       jsonb_set(
+      jsonb_set(rs.data, '{vat,exemptionMentionKey}', '"vat_exemption"'),
+      '{thresholds}',
+      '[
+        {"key": "micro_ceiling_sales", "label": "Plafond micro : ventes", "amountMinor": 20310000, "warnAtBp": 8000,
+         "activity": "sales", "effect": "leave_regime", "exitTo": "ei"},
+        {"key": "micro_ceiling_services", "label": "Plafond micro : services", "amountMinor": 8360000, "warnAtBp": 8000,
+         "activity": "services", "effect": "leave_regime", "exitTo": "ei"},
+        {"key": "vat_franchise_sales", "label": "Franchise TVA : ventes", "amountMinor": 8500000, "warnAtBp": 8000,
+         "activity": "sales", "effect": "vat_next_year"},
+        {"key": "vat_franchise_sales_major", "label": "Franchise TVA : ventes, seuil majoré", "amountMinor": 9350000,
+         "warnAtBp": 8000, "activity": "sales", "effect": "vat_immediately"},
+        {"key": "vat_franchise_services", "label": "Franchise TVA : services", "amountMinor": 3750000, "warnAtBp": 8000,
+         "activity": "services", "effect": "vat_next_year"},
+        {"key": "vat_franchise_services_major", "label": "Franchise TVA : services, seuil majoré", "amountMinor": 4125000,
+         "warnAtBp": 8000, "activity": "services", "effect": "vat_immediately"}
+      ]'::jsonb),
+       rs.sources || ARRAY['https://www.economie.gouv.fr/entreprises/gerer-sa-micro-entreprise/micro-entreprise-que-se-passe-t-il-quand-le-seuil-de-chiffre-daffaires-est-depasse'],
+       rs.version + 1
+FROM rule_sets rs
+JOIN legal_forms lf ON lf.id = rs.legal_form_id
+WHERE lf.country_code = 'FR' AND lf.code = 'micro' AND rs.region_id IS NULL AND rs.valid_to = current_date
+  AND NOT EXISTS (
+    SELECT 1 FROM rule_sets n
+    WHERE n.legal_form_id = rs.legal_form_id AND n.region_id IS NULL AND n.valid_from = current_date
+  );
+--> statement-breakpoint
+-- A row that only started today can't be closed today (empty period): it is brought up to date in place.
 UPDATE rule_sets rs
 SET data = jsonb_set(
       jsonb_set(rs.data, '{vat,exemptionMentionKey}', '"vat_exemption"'),
@@ -54,7 +93,8 @@ SET data = jsonb_set(
         {"key": "vat_franchise_services_major", "label": "Franchise TVA : services, seuil majoré", "amountMinor": 4125000,
          "warnAtBp": 8000, "activity": "services", "effect": "vat_immediately"}
       ]'::jsonb),
-    version = rs.version + 1,
-    sources = rs.sources || ARRAY['https://www.economie.gouv.fr/entreprises/gerer-sa-micro-entreprise/micro-entreprise-que-se-passe-t-il-quand-le-seuil-de-chiffre-daffaires-est-depasse']
+    sources = rs.sources || ARRAY['https://www.economie.gouv.fr/entreprises/gerer-sa-micro-entreprise/micro-entreprise-que-se-passe-t-il-quand-le-seuil-de-chiffre-daffaires-est-depasse'],
+    version = rs.version + 1
 FROM legal_forms lf
-WHERE lf.id = rs.legal_form_id AND lf.country_code = 'FR' AND lf.code = 'micro' AND rs.region_id IS NULL;
+WHERE lf.id = rs.legal_form_id AND lf.country_code = 'FR' AND lf.code = 'micro' AND rs.region_id IS NULL
+  AND rs.valid_to IS NULL AND rs.valid_from = current_date AND NOT (rs.data -> 'vat' ? 'exemptionMentionKey');

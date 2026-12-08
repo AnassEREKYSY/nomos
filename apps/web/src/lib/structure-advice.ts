@@ -25,7 +25,14 @@ export function adviceView(advice: StructureAdvice, money: (minor: number) => st
       return {
         tone: "danger",
         title: "VAT is due now",
-        body: `Payments this year passed ${money(advice.amountMinor)}, the higher VAT threshold: VAT is due from the day it was crossed. Invoices from today must charge it. Ask your accountant about the ones issued since then.`,
+        body: `Payments this year passed ${money(advice.amountMinor)}, the higher VAT threshold${advice.crossedOn ? `, on ${formatDay(advice.crossedOn)}` : ""}: VAT has been due since that day. Invoices from today must charge it. Nomos can't charge VAT on invoices already issued: those since that day need correcting with your accountant.`,
+        cta: { label: "Charge VAT from today", href: `/settings/structure?vat=${advice.from}` },
+      };
+    case "vat_since_last_year":
+      return {
+        tone: "danger",
+        title: "VAT has been due since last year",
+        body: `Last year's payments passed ${money(advice.amountMinor)}, the higher VAT threshold: VAT was due from the day they crossed it. Charge VAT from today, and ask your accountant about the invoices issued since then.`,
         cta: { label: "Charge VAT from today", href: `/settings/structure?vat=${advice.from}` },
       };
     case "vat_since_january":
