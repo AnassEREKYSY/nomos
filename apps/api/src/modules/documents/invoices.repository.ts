@@ -101,6 +101,29 @@ export class InvoicesRepository {
     return rows;
   }
 
+  /** The final invoice made from a quote, if any. */
+  async finalOf(tx: Transaction, companyId: string, quoteId: string) {
+    const [row] = await tx
+      .select({ id: invoices.id, status: invoices.status })
+      .from(invoices)
+      .where(
+        and(eq(invoices.companyId, companyId), eq(invoices.quoteId, quoteId), eq(invoices.kind, "standard")),
+      )
+      .limit(1);
+    return row ?? null;
+  }
+
+  /** The deposit invoices of a quote, oldest first. Drafts included: the caller filters. */
+  depositsOf(tx: Transaction, companyId: string, quoteId: string) {
+    return tx
+      .select()
+      .from(invoices)
+      .where(
+        and(eq(invoices.companyId, companyId), eq(invoices.quoteId, quoteId), eq(invoices.kind, "deposit")),
+      )
+      .orderBy(invoices.createdAt);
+  }
+
   async numberOf(tx: Transaction, companyId: string, id: string): Promise<string | null> {
     const [row] = await tx
       .select({ number: invoices.number })

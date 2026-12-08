@@ -731,6 +731,131 @@ describe.skipIf(!ownerUrl)("quotes, invoices and credit notes (integration)", ()
     });
   });
 
+  describe("deposit invoices", () => {
+    // 1 000 € at 20 % and 100 € at 10 %: 1 310 € with VAT.
+    const TWO_RATES = [
+      { description: "Design", quantity: "1", unitPriceMinor: 100_000, vatRateBp: 2000 },
+      { description: "Livre", quantity: "1", unitPriceMinor: 10_000, vatRateBp: 1000 },
+    ];
+    async function sentQuote(a: Account) {
+      const q = (
+        await call("POST", `/companies/${a.companyId}/quotes`, a, { clientId: a.clientId, lines: TWO_RATES })
+      ).json();
+      return (await call("POST", `/companies/${a.companyId}/quotes/${q.id}/send`, a)).json();
+    }
+    const deposit = (a: Account, quoteId: string, body: object) =>
+      call("POST", `/companies/${a.companyId}/quotes/${quoteId}/deposit`, a, body);
+    const issueInvoice = async (a: Account, id: string) => {
+      const res = await call("POST", `/companies/${a.companyId}/invoices/${id}/issue`, a);
+      expect(res.statusCode, res.body).toBe(200);
+      return res.json();
+    };
+
+    it("asks 30 % of a quote, split across its rates, numbered like any invoice", async () => {
+      const a = await account();
+      const quote = await sentQuote(a);
+      const res = await deposit(a, quote.id, { percentBp: 3000 });
+      expect(res.statusCode, res.body).toBe(201);
+      const issued = await issueInvoice(a, res.json().invoiceId);
+      expect(issued).toMatchObject({
+        kind: "deposit",
+        quoteId: quote.id,
+        number: `F-${YEAR}-00001`,
+        totalMinor: 39_300,
+      });
+      expect(issued.vatByRate).toEqual([
+        { rateBp: 2000, baseMinor: 30_000, vatMinor: 6_000 },
+        { rateBp: 1000, baseMinor: 3_000, vatMinor: 300 },
+      ]);
+      expect(issued.lines[0].description).toContain(`Acompte de 30 % sur le devis ${quote.number}`);
+      // The quote isn't invoiced yet: it can still become the final invoice.
+      expect(
+        (await call("GET", `/companies/${a.companyId}/quotes/${quote.id}`, a)).json().invoiceId,
+      ).toBeNull();
+    });
+
+    it("never asks more than the quote, nor on a draft or refused quote", async () => {
+      const a = await account();
+      const quote = await sentQuote(a);
+      expect((await deposit(a, quote.id, { percentBp: 6000 })).statusCode).toBe(201);
+      expect((await deposit(a, quote.id, { percentBp: 5000 })).statusCode).toBe(409);
+      expect((await deposit(a, quote.id, { amountMinor: 52_400 })).statusCode).toBe(201); // the 40 % left
+      expect((await deposit(a, quote.id, {})).statusCode).toBe(400);
+      const draft = (
+        await call("POST", `/companies/${a.companyId}/quotes`, a, { clientId: a.clientId, lines: TWO_RATES })
+      ).json();
+      expect((await deposit(a, draft.id, { percentBp: 3000 })).statusCode).toBe(409);
+      const other = await sentQuote(a);
+      await call("POST", `/companies/${a.companyId}/quotes/${other.id}/decision`, a, { decision: "refused" });
+      expect((await deposit(a, other.id, { percentBp: 3000 })).statusCode).toBe(409);
+    });
+
+    it("the final invoice deducts the deposits rate by rate, net of their credit notes", async () => {
+      const a = await account();
+      const quote = await sentQuote(a);
+      const first = await issueInvoice(a, (await deposit(a, quote.id, { percentBp: 3000 })).json().invoiceId);
+      const second = await issueInvoice(
+        a,
+        (await deposit(a, quote.id, { percentBp: 1000 })).json().invoiceId,
+      );
+      // The second deposit is refunded in full: it isn't deducted.
+      const note = (
+        await call("POST", `/companies/${a.companyId}/invoices/${second.id}/credit-notes`, a, {})
+      ).json();
+      await issueInvoice(a, note.id);
+      const { invoiceId } = (
+        await call("POST", `/companies/${a.companyId}/quotes/${quote.id}/invoice`, a)
+      ).json();
+
+      const draft = (await call("GET", `/companies/${a.companyId}/invoices/${invoiceId}`, a)).json();
+      expect(draft.depositDeductions.map((d: { number: string }) => d.number)).toEqual([first.number]);
+      expect(draft.totalMinor).toBe(131_000 - 39_300);
+
+      const final = await issueInvoice(a, invoiceId);
+      expect(final).toMatchObject({
+        subtotalMinor: 77_000,
+        vatMinor: 14_700,
+        totalMinor: 91_700,
+        amountDueMinor: 91_700,
+      });
+      expect(final.vatByRate).toEqual([
+        { rateBp: 2000, baseMinor: 70_000, vatMinor: 14_000 },
+        { rateBp: 1000, baseMinor: 7_000, vatMinor: 700 },
+      ]);
+      expect(final.depositDeductions).toEqual([
+        expect.objectContaining({ invoiceId: first.id, number: first.number, totalMinor: 39_300 }),
+      ]);
+      // The lines stay as quoted; the PDF prints the deduction.
+      expect(final.lines.map((l: { subtotalMinor: number }) => l.subtotalMinor)).toEqual([100_000, 10_000]);
+      expect((await call("GET", `/companies/${a.companyId}/invoices/${invoiceId}/pdf`, a)).statusCode).toBe(
+        200,
+      );
+
+      // Credited without lines, it is credited at its net amounts and cancelled.
+      const finalNote = (
+        await call("POST", `/companies/${a.companyId}/invoices/${invoiceId}/credit-notes`, a, {})
+      ).json();
+      expect((await issueInvoice(a, finalNote.id)).totalMinor).toBe(91_700);
+      expect((await call("GET", `/companies/${a.companyId}/invoices/${invoiceId}`, a)).json().status).toBe(
+        "cancelled",
+      );
+    });
+
+    it("no deposit once the final invoice exists, and a leftover deposit draft can't be issued after it", async () => {
+      const a = await account();
+      const quote = await sentQuote(a);
+      const leftover = (await deposit(a, quote.id, { percentBp: 2000 })).json().invoiceId;
+      const { invoiceId } = (
+        await call("POST", `/companies/${a.companyId}/quotes/${quote.id}/invoice`, a)
+      ).json();
+      expect((await deposit(a, quote.id, { percentBp: 1000 })).statusCode).toBe(409);
+      await issueInvoice(a, invoiceId);
+      expect((await call("POST", `/companies/${a.companyId}/invoices/${leftover}/issue`, a)).statusCode).toBe(
+        409,
+      );
+    });
+  });
+
   describe("payments", () => {
     /** An issued invoice of 2 592 € (2 160 € + 20 % VAT). */
     async function issued(a: Account) {

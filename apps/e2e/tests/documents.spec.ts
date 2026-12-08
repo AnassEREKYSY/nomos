@@ -242,3 +242,45 @@ test("an invoice says what it bills and where goods go; a quote carries the 'Bon
   await page.goto(`/quotes/${((await quote.json()) as { id: string }).id}`);
   await expect(page.getByLabel("Document preview")).toContainText("Bon pour accord");
 });
+
+test("asks a 30 % deposit on a quote, then the final invoice deducts it", async ({ page, baseURL }) => {
+  const companyId = await signUpWithCompany(page, baseURL);
+  await completeProfile(page, baseURL, companyId);
+  await addClient(page, baseURL, companyId, "Atelier Martin");
+  const headers = { origin: new URL(baseURL ?? "http://localhost:3000").origin };
+  const clientId = (
+    (await (await page.request.get(`/api/v1/companies/${companyId}/clients`)).json()) as {
+      items: { id: string }[];
+    }
+  ).items[0]?.id;
+  const quote = (await (
+    await page.request.post(`/api/v1/companies/${companyId}/quotes`, {
+      headers,
+      data: {
+        clientId,
+        lines: [{ description: "Website", quantity: "1", unitPriceMinor: 100_000, vatRateBp: 2000 }],
+      },
+    })
+  ).json()) as { id: string };
+  await page.request.post(`/api/v1/companies/${companyId}/quotes/${quote.id}/send`, { headers });
+
+  await page.goto(`/quotes/${quote.id}`);
+  await page.getByRole("button", { name: "Ask for a deposit" }).click();
+  await expect(page.getByLabel("Deposit, % of the quote")).toHaveValue("30");
+  await page.getByRole("button", { name: "Create the deposit invoice" }).click();
+  await expect(page).toHaveURL(/\/invoices\/[0-9a-f-]+$/);
+  const preview = page.getByLabel("Document preview");
+  await expect(preview).toContainText("Facture d'acompte");
+  await expect(preview).toContainText("Acompte de 30 %");
+  const depositId = page.url().split("/").pop() as string;
+  const issued = await page.request.post(`/api/v1/companies/${companyId}/invoices/${depositId}/issue`, {
+    headers,
+  });
+  const depositNumber = ((await issued.json()) as { number: string }).number;
+
+  await page.goto(`/quotes/${quote.id}`);
+  await page.getByRole("button", { name: "Turn into an invoice" }).click();
+  await expect(page).toHaveURL(/\/invoices\/[0-9a-f-]+$/);
+  await expect(page.getByLabel("Document preview")).toContainText(`Acompte ${depositNumber}`);
+  await expect(page.getByLabel("Document preview")).toContainText("Reste à facturer HT");
+});

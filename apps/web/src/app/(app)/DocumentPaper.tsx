@@ -1,4 +1,4 @@
-import type { DeliveryAddress, DocumentParty, DocumentTotals } from "@nomos/shared";
+import type { DeliveryAddress, DepositDeduction, DocumentParty, DocumentTotals } from "@nomos/shared";
 import { documentTitle, formatDayFr } from "@/lib/documents";
 import { formatMoney, formatRate } from "@/lib/format";
 import styles from "./Documents.module.css";
@@ -38,6 +38,8 @@ export interface PaperProps {
   deliveryAddress?: DeliveryAddress | null;
   /** The box the client signs on a quote ("Bon pour accord"). */
   acceptance?: { title: string; lines: string[] } | null;
+  /** On a final invoice: the deposit invoices deducted. `totals` are then the amounts left to pay. */
+  deductions?: DepositDeduction[];
 }
 
 /**
@@ -47,6 +49,7 @@ export interface PaperProps {
 export function DocumentPaper(props: PaperProps) {
   const money = (minor: number) => formatMoney(minor, props.currency);
   const isQuote = props.kind === "quote";
+  const deductions = props.deductions ?? [];
   return (
     <div className={styles.paper} aria-label="Document preview">
       {props.draft ? (
@@ -128,8 +131,29 @@ export function DocumentPaper(props: PaperProps) {
       </table>
 
       <div className={styles.totals}>
+        {deductions.length > 0 ? (
+          <>
+            <div className={styles.totalRow}>
+              <span>Total des lignes{props.vatCharged ? " HT" : ""}</span>
+              <span>
+                {money(props.totals.subtotalMinor + deductions.reduce((s, d) => s + d.subtotalMinor, 0))}
+              </span>
+            </div>
+            {deductions.map((d) => (
+              <div key={d.invoiceId} className={styles.totalRow}>
+                <span>
+                  Acompte {d.number} du {formatDayFr(d.issueDate)}
+                </span>
+                <span>{money(-d.subtotalMinor)}</span>
+              </div>
+            ))}
+          </>
+        ) : null}
         <div className={styles.totalRow}>
-          <span>{props.vatCharged ? "Total HT" : "Total"}</span>
+          <span>
+            {deductions.length > 0 ? "Reste à facturer" : "Total"}
+            {props.vatCharged ? " HT" : ""}
+          </span>
           <span>{money(props.totals.subtotalMinor)}</span>
         </div>
         {props.vatCharged

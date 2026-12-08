@@ -177,6 +177,29 @@ describe("renderDocumentPdf", () => {
     expect(quoteText).toContain("Signature et cachet");
   });
 
+  it("prints the deposits deducted on a final invoice", async () => {
+    const final = invoice([line(1)], {
+      subtotalMinor: 9_450,
+      vatMinor: 1_890,
+      totalMinor: 11_340,
+      vatByRate: [{ rateBp: 2_000, baseMinor: 9_450, vatMinor: 1_890 }],
+      depositDeductions: [
+        {
+          invoiceId: "d",
+          number: "F-2026-00007",
+          issueDate: "2026-11-03",
+          vatByRate: [{ rateBp: 2_000, baseMinor: 4_050, vatMinor: 810 }],
+          subtotalMinor: 4_050,
+          vatMinor: 810,
+          totalMinor: 4_860,
+        },
+      ],
+    } as Partial<Doc>);
+    const text = (await pageTexts(await renderDocumentPdf(final))).join(" ");
+    expect(text).toContain("Acompte F-2026-00007 du 03/11/2026");
+    expect(text).toContain("Reste à facturer HT");
+  });
+
   it("renders a draft, a credit note and a quote without failing", async () => {
     for (const doc of [
       invoice([line(1)], { status: "draft", number: null, mentions: [] }),

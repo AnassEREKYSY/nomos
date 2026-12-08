@@ -198,6 +198,21 @@ export const invoices = pgTable(
     serviceDate: date("service_date"),
     /** What the invoice bills: "services", "goods" or "mixed". Printed where the rules ask for it. */
     operationCategory: text("operation_category").$type<"services" | "goods" | "mixed">(),
+    /** On a final invoice: the deposit invoices deducted, frozen at issue (amounts are net of them). */
+    depositDeductions: jsonb("deposit_deductions")
+      .$type<
+        {
+          invoiceId: string;
+          number: string;
+          issueDate: string;
+          vatByRate: { rateBp: number; baseMinor: number; vatMinor: number }[];
+          subtotalMinor: number;
+          vatMinor: number;
+          totalMinor: number;
+        }[]
+      >()
+      .notNull()
+      .default([]),
     /** Where goods are delivered, when not the client's address. */
     deliveryAddress: jsonb("delivery_address").$type<{
       addressLine1: string;
@@ -232,9 +247,14 @@ export const invoices = pgTable(
       foreignColumns: [quotes.companyId, quotes.id],
     }),
     // One invoice per quote.
+    // One final invoice per quote; deposit invoices on it can be several.
     uniqueIndex("invoices_quote_uq")
       .on(t.quoteId)
-      .where(sql`${t.quoteId} IS NOT NULL`),
+      .where(sql`${t.quoteId} IS NOT NULL AND ${t.kind} = 'standard'`),
+    index("invoices_quote_deposit_idx")
+      .on(t.quoteId)
+      .where(sql`${t.quoteId} IS NOT NULL AND ${t.kind} = 'deposit'`),
+    check("invoices_deposit_quote_ck", sql`${t.kind} <> 'deposit' OR ${t.quoteId} IS NOT NULL`),
     index("invoices_credited_idx")
       .on(t.creditedInvoiceId)
       .where(sql`${t.creditedInvoiceId} IS NOT NULL`),

@@ -857,3 +857,10 @@ button.pdfLink {
   font-size: 14px;
   color: var(--ink-2);
 }
+
+.depositForm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+}

@@ -113,6 +113,13 @@
       "when": 1796760367142,
       "tag": "0015_einvoicing",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1796761296245,
+      "tag": "0016_deposits",
+      "breakpoints": true
     }
   ]
 }

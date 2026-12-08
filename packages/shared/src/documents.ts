@@ -354,6 +354,8 @@ export interface Invoice extends DocumentBase {
   serviceDate: string | null;
   operationCategory: OperationCategory | null;
   deliveryAddress: DeliveryAddress | null;
+  /** On a final invoice made from a quote: the deposit invoices deducted (amounts above are net of them). */
+  depositDeductions: DepositDeduction[];
   /** What the client still owes: the total, less issued credit notes and payments. 0 for a credit note. */
   amountDueMinor: number;
   /** Paid more than is owed after credit notes: money to give back to the client. */
@@ -372,6 +374,90 @@ export interface Invoice extends DocumentBase {
   creditedMinor: number;
   quoteId: string | null;
   issuedAt: string | null;
+}
+
+/**
+ * A deposit asked on a quote: a share of it (basis points, 3000 = 30 %) or an amount including VAT. The deposit
+ * invoice splits it across the quote's VAT rates in the quote's proportions.
+ */
+export const depositRequestSchema = z
+  .object({
+    percentBp: z.number().int().min(1).max(10_000).optional(),
+    amountMinor: z.number().int().positive().max(MAX_LINE_MINOR).optional(),
+  })
+  .refine(
+    (v) => (v.percentBp === undefined) !== (v.amountMinor === undefined),
+    "Give a percentage or an amount",
+  );
+export type DepositRequest = z.infer<typeof depositRequestSchema>;
+
+/** A deposit invoice deducted on the final invoice, at what is left of it after its own credit notes. */
+export interface DepositDeduction {
+  invoiceId: string;
+  number: string;
+  issueDate: string;
+  vatByRate: DocumentTotals["vatByRate"];
+  subtotalMinor: number;
+  vatMinor: number;
+  totalMinor: number;
+}
+
+/**
+ * The lines of a deposit invoice: one per VAT rate of the quote, each the same share of that rate's base. Shares
+ * are taken in basis points of the quote's total including VAT, so an amount and a percentage behave the same.
+ */
+export function depositLines(
+  quote: { number: string; totalMinor: number; vatByRate: DocumentTotals["vatByRate"] },
+  request: DepositRequest,
+): LineInput[] {
+  const share = (base: number) =>
+    request.percentBp !== undefined
+      ? Math.round((base * request.percentBp) / 10_000)
+      : Math.round((base * (request.amountMinor as number)) / Math.max(1, quote.totalMinor));
+  const label =
+    request.percentBp !== undefined
+      ? `Acompte de ${formatPercentFr(request.percentBp)} sur le devis ${quote.number}`
+      : `Acompte sur le devis ${quote.number}`;
+  const many = quote.vatByRate.length > 1;
+  return quote.vatByRate
+    .map((rate) => ({
+      description: many ? `${label} (TVA ${formatPercentFr(rate.rateBp)})` : label,
+      quantity: "1",
+      unit: null,
+      unitPriceMinor: share(rate.baseMinor),
+      discountBp: 0,
+      vatRateBp: rate.rateBp,
+    }))
+    .filter((line) => line.unitPriceMinor > 0);
+}
+
+function formatPercentFr(bp: number): string {
+  return `${(bp / 100).toLocaleString("fr-FR", { maximumFractionDigits: 2 })} %`;
+}
+
+/**
+ * The final invoice's amounts once its deposits are deducted, rate by rate: the VAT already invoiced on a deposit
+ * isn't charged twice. Returns null when a deposit is more than the invoice at some rate.
+ */
+export function deductDeposits(
+  totals: Pick<DocumentTotals, "vatByRate" | "subtotalMinor" | "vatMinor" | "totalMinor">,
+  deductions: Pick<DepositDeduction, "vatByRate">[],
+): Pick<DocumentTotals, "vatByRate" | "subtotalMinor" | "vatMinor" | "totalMinor"> | null {
+  if (deductions.length === 0) return totals;
+  const byRate = new Map(totals.vatByRate.map((r) => [r.rateBp, { ...r }]));
+  for (const deduction of deductions) {
+    for (const rate of deduction.vatByRate) {
+      const at = byRate.get(rate.rateBp);
+      if (!at) return null;
+      at.baseMinor -= rate.baseMinor;
+      at.vatMinor -= rate.vatMinor;
+      if (at.baseMinor < 0 || at.vatMinor < 0) return null;
+    }
+  }
+  const vatByRate = [...byRate.values()];
+  const subtotalMinor = vatByRate.reduce((s, r) => s + r.baseMinor, 0);
+  const vatMinor = vatByRate.reduce((s, r) => s + r.vatMinor, 0);
+  return { vatByRate, subtotalMinor, vatMinor, totalMinor: subtotalMinor + vatMinor };
 }
 
 export interface Quote extends DocumentBase {

@@ -40,6 +40,9 @@ const LABELS = {
     amount: "Montant HT",
     amountNoVat: "Montant",
     subtotal: "Total HT",
+    linesTotal: "Total des lignes HT",
+    subtotalNet: "Reste à facturer HT",
+    depositDeducted: (number: string, date: string) => `Acompte ${number} du ${date}`,
     vatAt: (rate: string) => `TVA ${rate}`,
     total: "Total TTC",
     totalNoVat: "Total",
@@ -317,8 +320,24 @@ export function renderDocumentPdf(doc: Doc, options: { compress?: boolean } = {}
   // Totals, aligned right: subtotal, VAT per rate, total.
   y += 8;
   const rows: [string, string, boolean][] = [];
+  // A final invoice: the lines' total, then each deposit invoice deducted, then the amounts left to pay.
+  const deductions = doc.type === "invoice" ? (doc.depositDeductions ?? []) : [];
+  if (deductions.length > 0) {
+    const deducted = deductions.reduce((s, d) => s + d.subtotalMinor, 0);
+    rows.push([L.linesTotal, money(doc.subtotalMinor + deducted, doc.currency), false]);
+    for (const d of deductions)
+      rows.push([
+        L.depositDeducted(clean(d.number), day(d.issueDate)),
+        money(-d.subtotalMinor, doc.currency),
+        false,
+      ]);
+  }
   if (doc.vatCharged) {
-    rows.push([L.subtotal, money(doc.subtotalMinor, doc.currency), false]);
+    rows.push([
+      deductions.length > 0 ? L.subtotalNet : L.subtotal,
+      money(doc.subtotalMinor, doc.currency),
+      false,
+    ]);
     for (const r of doc.vatByRate)
       rows.push([L.vatAt(rate(r.rateBp)), money(r.vatMinor, doc.currency), false]);
     rows.push([L.total, money(doc.totalMinor, doc.currency), true]);

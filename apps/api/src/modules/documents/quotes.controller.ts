@@ -26,6 +26,8 @@ import {
   quoteDecisionSchema,
   quoteListQuerySchema,
   quoteDraftSchema,
+  type DepositRequest,
+  depositRequestSchema,
 } from "@nomos/shared";
 import { ZodValidationPipe } from "../../common/zod-validation.pipe.js";
 import { SessionGuard } from "../auth/session.guard.js";
@@ -101,6 +103,16 @@ export class QuotesController {
     @Param("quoteId", ParseUUIDPipe) id: string,
   ): Promise<{ invoiceId: string }> {
     return this.quotes.convert(scopeOf(request), id);
+  }
+
+  /** A deposit invoice draft on this quote (a share or an amount), and its id. */
+  @Post(":quoteId/deposit")
+  deposit(
+    @Req() request: CompanyRequest,
+    @Param("quoteId", ParseUUIDPipe) id: string,
+    @Body(new ZodValidationPipe(depositRequestSchema)) body: DepositRequest,
+  ): Promise<{ invoiceId: string }> {
+    return this.quotes.requestDeposit(scopeOf(request), id, body);
   }
 
   /** The PDF, from the frozen document once issued. A draft gets a watermark. */

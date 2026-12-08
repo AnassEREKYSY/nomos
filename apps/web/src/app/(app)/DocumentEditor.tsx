@@ -9,6 +9,7 @@ import {
   type ResolvedRules,
   addDays,
   applicableMentions,
+  deductDeposits,
   type DeliveryAddress,
   type OperationCategory,
   operationCategoryMention,
@@ -788,7 +789,12 @@ export function DocumentEditor({
               subtotalMinor: amount ?? null,
             };
           })}
-          totals={totals}
+          totals={
+            // The saved totals already have the deposits deducted; edits not saved yet are deducted here.
+            dirty && invoice && invoice.depositDeductions.length > 0
+              ? (deductDeposits(local, invoice.depositDeductions) ?? local)
+              : totals
+          }
           vatCharged={doc.vatCharged}
           currency={doc.currency}
           mentions={
@@ -805,6 +811,7 @@ export function DocumentEditor({
           }
           deliveryAddress={isQuote || isCredit || category === "services" ? null : delivery}
           acceptance={isQuote ? rules.documents.quoteAcceptance : null}
+          deductions={invoice?.depositDeductions ?? []}
           notes={notes || null}
           terms={isQuote ? terms || null : null}
         />

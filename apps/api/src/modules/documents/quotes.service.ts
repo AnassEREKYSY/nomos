@@ -1,5 +1,6 @@
 import { ConflictException, Inject, Injectable, UnprocessableEntityException } from "@nestjs/common";
 import {
+  type DepositRequest,
   type DocumentSummary,
   type Page,
   type Quote,
@@ -7,6 +8,7 @@ import {
   type QuoteListQuery,
   addDays,
   computeTotals,
+  depositLines,
   formatDocumentNumber,
   sequencePeriodKey,
   todayIn,
@@ -203,6 +205,68 @@ export class QuotesService {
         entityId: id,
       });
       return this.load(tx, scope, id);
+    });
+  }
+
+  /**
+   * A deposit invoice draft on a sent or accepted quote: a share of it, split across its VAT rates. Several deposits
+   * can be asked, never more than the quote in all, and none once the final invoice exists.
+   */
+  requestDeposit(scope: Scope, id: string, input: DepositRequest): Promise<{ invoiceId: string }> {
+    return this.tx(scope, async (tx) => {
+      const quote = await this.quotes.find(tx, scope.companyId, id, true);
+      if (quote.status !== "sent" && quote.status !== "accepted") {
+        throw new ConflictException(
+          quote.status === "draft"
+            ? "Send the quote before asking for a deposit"
+            : `A ${quote.status} quote takes no deposit`,
+        );
+      }
+      if (quote.status === "sent") await this.assertStillValid(tx, scope, quote);
+      if (await this.quotes.invoiceOf(tx, scope.companyId, id)) {
+        throw new ConflictException("This quote is already invoiced: deposits come before the final invoice");
+      }
+      await this.context.client(tx, scope.companyId, quote.clientId);
+      const { company, rules } = await this.context.forIssue(tx, scope.companyId);
+      const lines = depositLines(
+        { number: quote.number as string, totalMinor: quote.totalMinor, vatByRate: quote.vatByRate },
+        input,
+      );
+      if (lines.length === 0) {
+        throw new UnprocessableEntityException({
+          message: "This deposit is too small",
+          issues: [{ field: "percentBp", message: "Ask for a larger deposit" }],
+        });
+      }
+      const { rows, totals } = priceLines(lines, rules.vat.charged, { keepRates: true });
+      const already = (await this.invoices.depositsOf(tx, scope.companyId, id))
+        .filter((d) => d.status !== "cancelled")
+        .reduce((sum, d) => sum + d.totalMinor, 0);
+      if (already + totals.totalMinor > quote.totalMinor) {
+        throw new ConflictException("The deposits would add up to more than the quote");
+      }
+      const invoice = await this.invoices.insert(tx, {
+        companyId: scope.companyId,
+        clientId: quote.clientId,
+        quoteId: quote.id,
+        kind: "deposit",
+        currency: quote.currency,
+        operationCategory: defaultOperationCategory(company),
+        subtotalMinor: totals.subtotalMinor,
+        vatMinor: totals.vatMinor,
+        totalMinor: totals.totalMinor,
+        vatByRate: totals.vatByRate,
+        createdBy: scope.userId,
+      });
+      await this.invoices.replaceLines(tx, scope.companyId, invoice.id, rows);
+      await this.quotes.audit(tx, {
+        companyId: scope.companyId,
+        userId: scope.userId,
+        action: "quote.deposit_requested",
+        entityId: id,
+        metadata: { invoiceId: invoice.id, totalMinor: totals.totalMinor },
+      });
+      return { invoiceId: invoice.id };
     });
   }
 
