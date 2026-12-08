@@ -25,6 +25,7 @@ RUN --mount=type=cache,id=pnpm,target=/pnpm/store pnpm --filter @nomos/api deplo
  && cp -r apps/api/dist apps/api/drizzle apps/api/assets /out/
 
 FROM node:22-alpine AS runtime
+LABEL org.opencontainers.image.source=https://github.com/AnassEREKYSY/nomos
 ENV NODE_ENV=production
 WORKDIR /app
 COPY --from=build --chown=node:node /out ./

@@ -41,7 +41,10 @@ container (Nginx, shared with the other apps on the server) sends requests to No
 - Nginx sends `/api` (`location ^~ /api`) straight to the API and everything else to the web app. It sets
   `X-Forwarded-For` to `$remote_addr`, replacing whatever the client sent rather than appending to it.
 - `TRUST_PROXY` is the `web` network's subnet, read from Docker at each deploy: the reverse proxy's address there can
-  change when it restarts, and the other containers on that network are the server owner's own apps. Never a hop
+  change when it restarts (trusting only that address would then put every visitor in one rate-limit bucket,
+  silently). The cost: a compromised neighbour on `web` could fake client addresses to dodge per-IP limits; it can
+  reach the API anyway, and per-account lockout still applies. If `web` is recreated with a new subnet, limits share
+  one bucket until the next deploy fixes it; the check after each deploy also tests that two addresses get two buckets. Never a hop
   count, never `true`: a client could then write its own address first and pick a fresh one for every request.
 - Postgres and Redis publish no port at all, and the API and web app only on `127.0.0.1`. Docker's published ports
   bypass the host firewall, so anything published on `0.0.0.0` would be on the internet.

@@ -19,6 +19,12 @@ x-api-env: &api-env
   # The `web` network's subnet: the reverse proxy is the only one there that sends Nomos requests.
   TRUST_PROXY: ${NOMOS_TRUST_PROXY:?}
 
+# No privilege escalation and no Linux capabilities for Nomos's own processes: they listen above port 1024 as the
+# unprivileged `node` user and need neither.
+x-locked: &locked
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+
 x-logging: &logging
   driver: json-file
   options: { max-size: "10m", max-file: "3" }
@@ -50,7 +56,7 @@ services:
       - --appendonly
       - "yes"
       - --maxmemory
-      - 48mb
+      - 80mb
       - --maxmemory-policy
       - noeviction
       - --requirepass
@@ -64,13 +70,14 @@ services:
       interval: 5s
       timeout: 3s
       retries: 20
-    mem_limit: 96m
+    mem_limit: 128m
     logging: *logging
     networks: [nomos]
 
   # One shot, on every deploy: migrations, reference data, login roles. nomos-api and the worker wait for it.
   migrate:
     image: ${NOMOS_API_IMAGE:?}
+    <<: *locked
     restart: "no"
     command:
       - sh
@@ -89,6 +96,9 @@ services:
 
   nomos-api:
     image: ${NOMOS_API_IMAGE:?}
+    <<: *locked
+    read_only: true
+    tmpfs: [/tmp]
     restart: unless-stopped
     environment:
       <<: *api-env
@@ -112,6 +122,9 @@ services:
 
   worker:
     image: ${NOMOS_API_IMAGE:?}
+    <<: *locked
+    read_only: true
+    tmpfs: [/tmp]
     restart: unless-stopped
     command: ["node", "--enable-source-maps", "dist/worker.js"]
     environment:
@@ -131,6 +144,7 @@ services:
 
   nomos-web:
     image: ${NOMOS_WEB_IMAGE:?}
+    <<: *locked
     restart: unless-stopped
     environment:
       API_INTERNAL_URL: http://nomos-api:4000

@@ -21,6 +21,7 @@ COPY apps/web apps/web
 RUN pnpm --filter @nomos/shared build && NODE_ENV=production pnpm --filter @nomos/web build
 
 FROM node:22-alpine AS runtime
+LABEL org.opencontainers.image.source=https://github.com/AnassEREKYSY/nomos
 ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 HOSTNAME=0.0.0.0 PORT=3000
 WORKDIR /app
 COPY --from=build --chown=node:node /repo/apps/web/.next/standalone ./

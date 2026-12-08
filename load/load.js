@@ -1,8 +1,10 @@
 // Load test with k6 (https://k6.io): many people using Nomos at once, reading what they read most.
 //   k6 run -e API=http://127.0.0.1:4100 -e WEB=http://127.0.0.1:3100 -e SESSION='<json from smoke.mjs>' load/load.js
 // One account, as the reads are what scale: sign-in and sign-up are rate-limited on purpose and measured apart.
+// Each virtual user opens a screen (five requests at once, like the browser), reads for about a second, repeats:
+// 50 of them is 50 people working at the same moment.
 import http from "k6/http";
-import { check } from "k6";
+import { check, sleep } from "k6";
 
 const API = __ENV.API;
 const WEB = __ENV.WEB;
@@ -41,5 +43,15 @@ export default function () {
     ],
     ["GET", `${WEB}/home`, null, { headers, tags: { kind: "page" } }],
   ]);
-  for (const res of responses) check(res, { "status 200": (r) => r.status === 200 });
+  for (const res of responses) {
+    if (!check(res, { "status 200": (r) => r.status === 200 }) && failuresShown < 5) {
+      failuresShown += 1;
+      console.warn(
+        `${res.status} ${res.request.method} ${res.url.replace(c, "<company>")} ${String(res.body).slice(0, 120)}`,
+      );
+    }
+  }
+  sleep(0.5 + Math.random());
 }
+
+let failuresShown = 0;

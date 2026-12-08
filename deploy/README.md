@@ -6,11 +6,17 @@ Every push to `main` that passes CI is deployed by `.github/workflows/deploy.yml
 2. It copies this folder to `~/nomos` on the server and runs `deploy.sh`.
    - First deploy only: `.env` is written there with new random passwords (`new-env.sh`). They never leave the server.
    - The new images are pulled before anything stops, so a failed pull changes nothing.
+   - The database is dumped to `~/nomos/backups` before the migrations run.
    - Migrations run, then the API, the worker and the web app start. If they don't report healthy within 3 minutes, the previous version is started again.
-   - The `reverse-proxy` container is reloaded, only if `nginx -t` passes.
 3. It checks `https://nomos.anasserekysy.com` from outside, including that rate limits can't be dodged with a fake `X-Forwarded-For`.
 
-`deploy.sh` changes files in `~/nomos` and Nomos's own containers, and nothing else on the server.
+CI publishes the exact images it tested, and the deploy only pulls them. The deploy's token is read-only.
+
+`deploy.sh` changes files in `~/nomos` and Nomos's own containers and images, and nothing else on the server:
+
+- It never touches the reverse proxy. New container addresses are picked up through Docker's DNS, so no reload is needed.
+- It never touches the other apps' images.
+- It never touches the shared Docker login in `~/.docker`. It uses `~/nomos/.docker`.
 
 ## How it fits on the server
 
@@ -66,10 +72,50 @@ docker compose -f docker-compose.prod.yml logs -f nomos-api worker
 
 Images are private, so a manual deploy of a commit not yet pulled needs `docker login ghcr.io` first.
 
+## Pin the server's SSH key (once, recommended)
+
+Without it, each deploy trusts whatever answers at the server's address.
+
+1. On the server, print the key's fingerprint:
+
+   ```bash
+   ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+   ```
+
+2. On your computer, read the key and compare the fingerprint:
+
+   ```bash
+   ssh-keyscan -t ed25519 <server ip> > known_hosts.txt
+   ssh-keygen -lf known_hosts.txt
+   ```
+
+3. If the two fingerprints match, add the content of `known_hosts.txt` as the repository secret `VPS_KNOWN_HOSTS`.
+
 ## Backups
 
-The database lives in the `nomos_postgres-data` volume. A dump:
+- **Before every deploy:** `deploy.sh` dumps the database to `~/nomos/backups` before migrating. It keeps the last 14 and names the dump in its output.
+- **Every day:** install the backup once, without sudo, then check it ran the next day:
+
+  ```bash
+  (crontab -l 2>/dev/null; echo '17 3 * * * $HOME/nomos/backup.sh >> $HOME/nomos/backups/backup.log 2>&1') | crontab -
+  ```
+
+- **Off the server, before real invoices:** these dumps share the database's disk. Invoices must be kept for 10 years, so copy them to storage elsewhere. This is still to be decided: an object storage account (for example Backblaze B2's free tier or OVH Object Storage) with `rclone`, encrypted.
+
+Restore a dump. This replaces the current database:
 
 ```bash
-cd ~/nomos && docker compose -f docker-compose.prod.yml exec -T postgres pg_dump -U nomos_owner -Fc nomos > nomos-$(date +%F).dump
+cd ~/nomos
+docker compose -f docker-compose.prod.yml stop nomos-api worker nomos-web
+docker compose -f docker-compose.prod.yml exec -T postgres pg_restore -U nomos_owner -d nomos --clean --if-exists < backups/<file>.dump
+docker compose -f docker-compose.prod.yml start nomos-api worker nomos-web
 ```
+
+## Migrations and rollbacks
+
+A failed deploy starts the previous version again, on a database the new migrations may already have changed. So a migration must never break the version before it:
+
+1. Add columns and tables in one release.
+2. Remove or rename them in a later one, once nothing reads them.
+
+If that rule was broken, the dump taken before the deploy is the way back.

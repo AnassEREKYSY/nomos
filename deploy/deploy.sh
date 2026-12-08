@@ -2,9 +2,9 @@
 # Deploys Nomos on the server. Run by GitHub Actions over SSH after CI passes on main; also by hand:
 #   cd ~/nomos && NOMOS_TAG=<commit> ./deploy.sh
 #
-# It changes files in ~/nomos and Nomos's own containers, nothing else. The one thing shared with the other apps
-# is the reverse-proxy container: it is reloaded only after `nginx -t` passes, so its configuration is never
-# left broken. Its site file and the certificate are a one-time manual setup (README.md).
+# It changes files in ~/nomos and Nomos's own containers and images, nothing else: not the reverse proxy (its
+# site file and the certificate are a one-time setup by hand, README.md), not the other apps' images, not the
+# server user's Docker login, which every app on this server shares.
 set -euo pipefail
 
 APP_DIR="${APP_DIR:-$HOME/nomos}"
@@ -13,7 +13,12 @@ PROXY="${PROXY_CONTAINER:-reverse-proxy}"
 REGISTRY="ghcr.io/anasserekysy"
 TAG="${NOMOS_TAG:?NOMOS_TAG (the commit to deploy) is missing}"
 cd "$APP_DIR"
+# Nomos's own Docker client config: logging in to the registry here must never replace or remove the
+# credentials the other apps' deploys rely on in ~/.docker/config.json.
+export DOCKER_CONFIG="$APP_DIR/.docker"
+install -m 700 -d "$DOCKER_CONFIG" backups
 COMPOSE=(docker compose -f docker-compose.prod.yml)
+KEEP_BACKUPS="${NOMOS_KEEP_BACKUPS:-14}"
 
 say() { printf '\033[0;32m==> %s\033[0m\n' "$*"; }
 warn() { printf '\033[1;33m!!  %s\033[0m\n' "$*"; }
@@ -64,7 +69,18 @@ if ! "${COMPOSE[@]}" pull --quiet; then
 fi
 docker logout ghcr.io >/dev/null 2>&1 || true
 
-# 4. Start. Migrations run first (the migrate service); the API and web must report healthy.
+# 4. Backup before the migrations: a rollback starts the previous code on a database the new migrations already
+#    changed, so this dump is the way back to the previous schema. Invoices must be kept for 10 years.
+dump=""
+if "${COMPOSE[@]}" ps --status running --services 2>/dev/null | grep -qx postgres; then
+  dump="backups/nomos-$(date -u +%Y%m%dT%H%M%SZ)-before-${TAG:0:12}.dump"
+  say "Backing up the database to ~/nomos/$dump"
+  "${COMPOSE[@]}" exec -T postgres pg_dump -U nomos_owner -Fc nomos > "$dump" || die "Backup failed: nothing changed"
+  chmod 600 "$dump"
+  ls -1t backups/*.dump 2>/dev/null | tail -n +$((KEEP_BACKUPS + 1)) | xargs -r rm -f
+fi
+
+# 5. Start. Migrations run first (the migrate service); the API and web must report healthy.
 say "Starting $TAG"
 if ! "${COMPOSE[@]}" up -d --remove-orphans --wait --wait-timeout 180; then
   warn "The new version did not become healthy. Logs:"
@@ -75,20 +91,17 @@ if ! "${COMPOSE[@]}" up -d --remove-orphans --wait --wait-timeout 180; then
     env_set NOMOS_WEB_IMAGE "$previous_web"
     "${COMPOSE[@]}" up -d --remove-orphans --wait --wait-timeout 180 || true
   fi
+  [ -n "$dump" ] && warn "If the previous version misbehaves on the migrated database, restore ~/nomos/$dump (README.md)"
   die "Deploy of $TAG failed"
 fi
 "${COMPOSE[@]}" ps
 
-# 5. The reverse proxy: reloaded only if its whole configuration is valid.
-if docker exec "$PROXY" test -f /etc/nginx/conf.d/nomos.conf 2>/dev/null; then
-  if docker exec "$PROXY" nginx -t >/dev/null 2>&1; then
-    docker exec "$PROXY" nginx -s reload >/dev/null && say "Reverse proxy reloaded"
-  else
-    warn "The reverse proxy's configuration doesn't pass nginx -t: not reloaded. Nomos runs, but check it."
-  fi
-else
+# 6. Is Nomos on its domain yet? The proxy picks up new container addresses by itself (resolver variables in
+#    nomos.conf), so a deploy never reloads it.
+if ! docker exec "$PROXY" test -f /etc/nginx/conf.d/nomos.conf 2>/dev/null; then
   warn "No nomos.conf in the reverse proxy yet: Nomos runs, but isn't on $DOMAIN until the one-time setup (README.md)."
 fi
 
-docker image prune -f >/dev/null || true
+# Only Nomos's own old images: the label is set on every Nomos image, and on no other app's.
+docker image prune -f --filter "label=org.opencontainers.image.source=https://github.com/AnassEREKYSY/nomos" >/dev/null || true
 say "Deployed $TAG"
