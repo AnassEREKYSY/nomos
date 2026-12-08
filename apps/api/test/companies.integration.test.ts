@@ -224,7 +224,58 @@ describe.skipIf(!ownerUrl)("companies (integration)", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
     fetchMock.mockRestore();
   });
+
+  it("caps register lookups per account, so signing in again gives no new allowance", async () => {
+    const email = `carol-${Date.now()}@studio.fr`;
+    const account = { email, password: PASSWORD };
+    const signUpRes = await app.inject({
+      method: "POST",
+      url: "/api/v1/auth/sign-up",
+      remoteAddress: "10.9.1.1",
+      headers: { origin: ORIGIN },
+      payload: { ...account, fullName: "Carol" },
+    });
+    const sessions = [cookieOf(signUpRes.headers["set-cookie"])];
+    for (const n of [2, 3]) {
+      const res = await app.inject({
+        method: "POST",
+        url: "/api/v1/auth/sign-in",
+        remoteAddress: `10.9.1.${n}`,
+        headers: { origin: ORIGIN },
+        payload: account,
+      });
+      sessions.push(cookieOf(res.headers["set-cookie"]));
+    }
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(registerAnswer("400000006", "MAISON CAROL"));
+
+    // Three sessions, each under its own 20-a-minute limit: 50 answers, then the account is out for the day.
+    const statuses: number[] = [];
+    for (let i = 0; i < 51; i += 1) {
+      const res = await request(
+        "GET",
+        "/api/v1/reference/siren/400000006",
+        sessions[Math.floor(i / 17)] as string,
+      );
+      statuses.push(res.statusCode);
+    }
+    expect(statuses.slice(0, 50).every((status) => status === 200)).toBe(true);
+    expect(statuses[50]).toBe(429);
+    const refused = await request("GET", "/api/v1/reference/siren/400000006", sessions[2] as string);
+    expect(refused.json().message).toMatch(/Fill in the details by hand/);
+
+    // Another account is not affected.
+    expect((await request("GET", "/api/v1/reference/siren/400000006", alice)).statusCode).toBe(200);
+    fetchMock.mockRestore();
+  });
 });
+
+function cookieOf(header: unknown): string {
+  const match = /nomos_session=([^;]+)/.exec(String(header));
+  if (!match) throw new Error("No session cookie");
+  return `nomos_session=${match[1]}`;
+}
 
 function registerAnswer(siren: string, name: string): Response {
   return new Response(

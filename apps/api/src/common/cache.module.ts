@@ -12,6 +12,7 @@ import { createRedis } from "./redis.js";
 export class Cache implements OnApplicationShutdown {
   private readonly redis: Redis | null;
   private readonly local = new Map<string, { value: string; expiresAt: number }>();
+  private readonly counters = new Map<string, { value: number; resetAt: number }>();
 
   constructor(@Inject(ENV) env: Env) {
     this.redis = env.REDIS_URL ? createRedis(env.REDIS_URL) : null;
@@ -38,11 +39,42 @@ export class Cache implements OnApplicationShutdown {
     for (const key of this.local.keys()) if (key.startsWith(prefix)) this.local.delete(key);
     if (!this.redis) return;
     try {
-      const keys = await this.redis.keys(`${prefix}*`);
-      if (keys.length) await this.redis.del(...keys);
+      // SCAN walks the keyspace in small steps; KEYS would block Redis for every client while it runs.
+      const pattern = `${prefix.replace(/[*?[\]\\]/g, "\\$&")}*`;
+      let cursor = "0";
+      do {
+        const [next, keys] = await this.redis.scan(cursor, "MATCH", pattern, "COUNT", 200);
+        cursor = next;
+        if (keys.length) await this.redis.del(...keys);
+      } while (cursor !== "0");
     } catch {
       // Entries expire on their own.
     }
+  }
+
+  /**
+   * Counts one use of `key` in a fixed window and returns the count so far. Shared by every API instance through
+   * Redis; without Redis (development, tests) the count is per process.
+   */
+  async count(key: string, windowSeconds: number): Promise<number> {
+    if (this.redis) {
+      try {
+        const [[, value]] = (await this.redis.multi().incr(key).expire(key, windowSeconds, "NX").exec()) as [
+          [Error | null, number],
+        ];
+        return value;
+      } catch {
+        // Fall through to the local count: a Redis hiccup must not open the limit wide.
+      }
+    }
+    const now = Date.now();
+    const entry = this.counters.get(key);
+    if (!entry || entry.resetAt <= now) {
+      this.counters.set(key, { value: 1, resetAt: now + windowSeconds * 1000 });
+      return 1;
+    }
+    entry.value += 1;
+    return entry.value;
   }
 
   private async read(key: string): Promise<string | null> {
