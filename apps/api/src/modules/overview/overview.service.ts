@@ -1,5 +1,5 @@
 import { Inject, Injectable } from "@nestjs/common";
-import { type Overview } from "@nomos/shared";
+import { type Overview, structureAdvice, thresholdsFor } from "@nomos/shared";
 import { sql } from "drizzle-orm";
 import { type DatabaseHandle, withTenant } from "../../database/client.js";
 import { DATABASE } from "../../database/database.module.js";
@@ -34,6 +34,33 @@ export class OverviewService {
       const cashInByMonth = Array.from({ length: 12 }, () => 0);
       for (const row of byMonth.rows) cashInByMonth[row.month - 1] = n(row.total);
       const cashInMinor = cashInByMonth.reduce((a, b) => a + b, 0);
+
+      // Ceilings count revenue before VAT: each payment's share of its invoice's amount before VAT. Without VAT
+      // the two are the same; once VAT is charged, counting the VAT would bring the ceiling closer than it is.
+      const exVat = await tx.execute<{ day: string | null; total: string }>(sql`
+        SELECT CASE WHEN p.paid_on >= ${from}::date THEN p.paid_on::text END AS day,
+               coalesce(sum(p.amount_minor * i.subtotal_minor / nullif(i.total_minor, 0)), 0)::bigint AS total
+        FROM payments p
+        JOIN invoices i ON i.company_id = p.company_id AND i.id = p.invoice_id
+        WHERE p.company_id = ${scope.companyId}
+          AND p.paid_on >= ${`${year - 1}-01-01`}::date AND p.paid_on < ${to}::date
+        GROUP BY 1
+        ORDER BY 1 NULLS FIRST`);
+      const previousMinor = n(exVat.rows.find((r) => r.day === null)?.total);
+      // Running total of this year, day by day: the day it first goes past a ceiling is when that ceiling was crossed.
+      const days: { day: string; running: number }[] = [];
+      let running = 0;
+      for (const row of exVat.rows) {
+        if (row.day === null) continue;
+        running += n(row.total);
+        days.push({ day: row.day, running });
+      }
+      const thresholds = thresholdsFor(rules, company.activity).map((t) => ({
+        ...t,
+        currentMinor: running,
+        previousMinor,
+        crossedOn: days.find((d) => d.running > t.amountMinor)?.day ?? null,
+      }));
 
       const [invoiced] = (
         await tx.execute<{ total: string }>(sql`
@@ -83,13 +110,16 @@ export class OverviewService {
         overdueMinor: overdue.reduce((sum, r) => sum + r.amountDueMinor, 0),
         overdueCount: overdue.length,
         overdueInvoices: overdue.slice(0, 5),
-        thresholds: rules.thresholds.map((t) => ({
-          key: t.key,
-          label: t.label,
-          amountMinor: t.amountMinor,
-          warnAtBp: t.warnAtBp,
-          currentMinor: cashInMinor,
-        })),
+        thresholds,
+        advice: structureAdvice({
+          year,
+          today,
+          activity: company.activity,
+          vatCharged: rules.vat.charged,
+          vatScheduled: company.vatLiableFrom !== null,
+          legalFormScheduled: company.nextLegalFormFrom !== null && company.nextLegalFormFrom > today,
+          thresholds,
+        }),
       };
     });
   }

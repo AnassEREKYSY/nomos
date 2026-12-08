@@ -215,3 +215,56 @@
     font-size: 22px;
   }
 }
+
+.advice {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 20px;
+}
+
+.adviceItem {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 20px;
+  padding: 14px 18px;
+  border: 1px solid var(--line);
+  border-left-width: 4px;
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.adviceItem[data-tone="info"] {
+  border-left-color: var(--accent);
+}
+
+.adviceItem[data-tone="warn"] {
+  border-left-color: var(--warning);
+  background: color-mix(in srgb, var(--warning) 6%, white);
+}
+
+.adviceItem[data-tone="danger"] {
+  border-left-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 5%, white);
+}
+
+.adviceTitle {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.adviceBody {
+  margin: 4px 0 0;
+  font-size: 14px;
+  color: var(--ink-2);
+  max-width: 70ch;
+}
+
+.adviceLink {
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+}

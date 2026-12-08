@@ -6,11 +6,13 @@ import { CompaniesController } from "./companies.controller.js";
 import { CompaniesRepository } from "./companies.repository.js";
 import { CompaniesService } from "./companies.service.js";
 import { CompanyGuard } from "./company.guard.js";
+import { StructureController } from "./structure.controller.js";
+import { StructureService } from "./structure.service.js";
 
 @Module({
   imports: [AuthModule, ReferenceModule, RulesModule],
-  controllers: [CompaniesController],
-  providers: [CompaniesRepository, CompaniesService, CompanyGuard],
+  controllers: [CompaniesController, StructureController],
+  providers: [CompaniesRepository, CompaniesService, CompanyGuard, StructureService],
   exports: [CompaniesRepository, CompanyGuard],
 })
 export class CompaniesModule {}

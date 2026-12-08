@@ -3,7 +3,8 @@ import { type DocumentParty, type ResolvedRules, applicableMentions, todayIn } f
 import { and, eq } from "drizzle-orm";
 import { type Transaction } from "../../database/client.js";
 import { clients, companies, countries, legalForms } from "../../database/schema/index.js";
-import { RulesService } from "../rules/rules.service.js";
+import { effectiveLegalFormId } from "../companies/companies.repository.js";
+import { RulesService, effectiveRegime } from "../rules/rules.service.js";
 
 export type CompanyRow = typeof companies.$inferSelect & { legalFormShortName: string; timeZone: string };
 export type ClientRow = typeof clients.$inferSelect;
@@ -123,8 +124,8 @@ export class DocumentContext {
     const [row] = await tx
       .select({ company: companies, legalFormShortName: legalForms.shortName, timeZone: countries.timeZone })
       .from(companies)
-      .innerJoin(legalForms, eq(legalForms.id, companies.legalFormId))
       .innerJoin(countries, eq(countries.code, companies.countryCode))
+      .innerJoin(legalForms, eq(legalForms.id, effectiveLegalFormId))
       .where(eq(companies.id, companyId));
     if (!row) throw new NotFoundException("Company not found");
     return { ...row.company, legalFormShortName: row.legalFormShortName, timeZone: row.timeZone };
@@ -156,15 +157,22 @@ export class DocumentContext {
     return row;
   }
 
-  /** Company, legal date and the rules in force on that date. */
+  /**
+   * Company, legal date and the rules in force on that date. A legal form change scheduled for today or earlier
+   * already applies: the company row carries the form of that day, so the snapshot prints it.
+   */
   async forIssue(tx: Transaction, companyId: string, now: Date = new Date()): Promise<IssueContext> {
-    const company = await this.company(tx, companyId);
+    let company = await this.company(tx, companyId);
     const today = todayIn(company.timeZone, now);
-    const { rules, ruleSetIds } = await this.rulesService.inForce(
-      company.countryCode,
-      company.legalFormId,
-      new Date(`${today}T12:00:00Z`),
-    );
+    const regime = effectiveRegime(company, today);
+    if (regime.legalFormId !== company.legalFormId) {
+      const [form] = await tx
+        .select({ shortName: legalForms.shortName })
+        .from(legalForms)
+        .where(eq(legalForms.id, regime.legalFormId));
+      company = { ...company, legalFormId: regime.legalFormId, legalFormShortName: form?.shortName ?? "" };
+    }
+    const { rules, ruleSetIds } = await this.rulesService.forCompany(regime, today);
     return { company, today, rules, ruleSetIds };
   }
 }

@@ -40,6 +40,17 @@ export const thresholdSchema = z.object({
   amountMinor: z.number().int().nonnegative(),
   /** Warn the user when revenue reaches this share of the threshold. */
   warnAtBp: basisPoints.default(8_000),
+  /** Which revenue it limits, when the law sets one ceiling per activity. Absent = all revenue. */
+  activity: z.enum(["sales", "services"]).optional(),
+  /**
+   * What crossing it does, so the app can say what to do and when:
+   * - leave_regime: the regime ends on 1 January after two calendar years over it in a row (French micro);
+   *   `exitTo` names the legal form the business moves to.
+   * - vat_next_year: VAT is due from 1 January of the next year (French "seuil de base").
+   * - vat_immediately: VAT is due from the day it is crossed (French "seuil majoré").
+   */
+  effect: z.enum(["leave_regime", "vat_next_year", "vat_immediately"]).optional(),
+  exitTo: z.string().min(1).optional(),
 });
 
 export const contributionRateSchema = z.object({
@@ -54,6 +65,8 @@ export const ruleSetDataSchema = z
       .object({
         /** false = the business does not charge VAT (e.g. French "franchise en base"). */
         charged: z.boolean(),
+        /** The mention that says VAT isn't charged; it goes once the business charges VAT. */
+        exemptionMentionKey: z.string().min(1).nullable(),
         rates: z.array(vatRateSchema),
         defaultRateCode: z.string().nullable(),
       })
@@ -96,7 +109,12 @@ export type Mention = z.infer<typeof mentionSchema>;
 type MentionEntry = Mention | z.infer<typeof disabledMentionSchema>;
 
 export interface ResolvedRules {
-  vat: { charged: boolean; rates: z.infer<typeof vatRateSchema>[]; defaultRateCode: string | null };
+  vat: {
+    charged: boolean;
+    rates: z.infer<typeof vatRateSchema>[];
+    defaultRateCode: string | null;
+    exemptionMentionKey: string | null;
+  };
   company: { requiredFields: string[] };
   client: { requiredFieldsB2b: string[] };
   numbering: {
@@ -113,7 +131,7 @@ export interface ResolvedRules {
 
 function emptyRules(): ResolvedRules {
   return {
-    vat: { charged: true, rates: [], defaultRateCode: null },
+    vat: { charged: true, rates: [], defaultRateCode: null, exemptionMentionKey: null },
     company: { requiredFields: [] },
     client: { requiredFieldsB2b: [] },
     numbering: {
@@ -170,4 +188,41 @@ export function mentionsFor(
   return rules.mentions.filter(
     (m) => m.appliesTo.includes(documentKind) && (!m.b2bOnly || clientKind === "business"),
   );
+}
+
+export type Threshold = z.infer<typeof thresholdSchema>;
+
+/**
+ * The rules of a business that charges VAT although its legal form doesn't by default (a French micro-entrepreneur
+ * past the franchise, or who opted in): VAT on, the country's rates, no exemption mention, and the VAT franchise
+ * ceilings no longer apply.
+ */
+export function withVatLiability(rules: ResolvedRules, country: ResolvedRules): ResolvedRules {
+  if (rules.vat.charged) return rules;
+  const exemption = rules.vat.exemptionMentionKey;
+  return {
+    ...rules,
+    vat: {
+      charged: true,
+      rates: country.vat.rates,
+      defaultRateCode: country.vat.defaultRateCode,
+      exemptionMentionKey: null,
+    },
+    // An invoice that charges VAT must carry the seller's VAT number.
+    company: {
+      ...rules.company,
+      requiredFields: rules.company.requiredFields.includes("vatNumber")
+        ? rules.company.requiredFields
+        : [...rules.company.requiredFields, "vatNumber"],
+    },
+    mentions: rules.mentions.filter((m) => m.key !== exemption),
+    thresholds: rules.thresholds.filter(
+      (t) => t.effect !== "vat_next_year" && t.effect !== "vat_immediately",
+    ),
+  };
+}
+
+/** The ceilings that apply to a business: those of its activity, or all of them while it hasn't said. */
+export function thresholdsFor(rules: ResolvedRules, activity: "sales" | "services" | null): Threshold[] {
+  return rules.thresholds.filter((t) => !activity || !t.activity || t.activity === activity);
 }

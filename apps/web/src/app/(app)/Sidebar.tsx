@@ -23,6 +23,7 @@ const MAIN = [
       { href: "/clients", label: "Clients" },
       { href: "/products", label: "Products & services" },
       { href: "/settings/company", label: "Company details" },
+      { href: "/settings/structure", label: "Business structure" },
       { href: "/settings/profile", label: "Your profile" },
     ],
   },

@@ -5,6 +5,7 @@ import { redirect } from "next/navigation";
 import { currentCompany } from "@/lib/current-company";
 import { formatDay } from "@/lib/documents";
 import { formatMoney } from "@/lib/format";
+import { adviceView } from "@/lib/structure-advice";
 import { serverGet } from "@/lib/server-api";
 import page from "../Page.module.css";
 import styles from "./Home.module.css";
@@ -27,6 +28,27 @@ export default async function HomePage() {
       <div className={page.top}>
         <h1 className={page.title}>Home</h1>
       </div>
+
+      {overview.advice.length > 0 ? (
+        <section className={styles.advice} aria-label="Your structure">
+          {overview.advice.map((item) => {
+            const view = adviceView(item, money);
+            return (
+              <div key={item.kind} className={styles.adviceItem} data-tone={view.tone}>
+                <div>
+                  <h2 className={styles.adviceTitle}>{view.title}</h2>
+                  <p className={styles.adviceBody}>{view.body}</p>
+                </div>
+                {view.cta && company.role !== "member" ? (
+                  <Link href={view.cta.href} className={styles.adviceLink}>
+                    {view.cta.label} →
+                  </Link>
+                ) : null}
+              </div>
+            );
+          })}
+        </section>
+      ) : null}
 
       <section className={styles.kpis} aria-label="Key figures">
         <div className={styles.kpi}>
@@ -129,8 +151,8 @@ export default async function HomePage() {
               Ceilings to watch
             </h2>
             <p className={styles.cardSub}>
-              Against the payments recorded in {overview.year}. An estimate to keep an eye on, not a tax
-              statement.
+              Against the payments recorded in {overview.year}, before VAT. An estimate to keep an eye on, not
+              a tax statement.
             </p>
           </div>
           <div className={styles.gauges}>
@@ -160,7 +182,7 @@ export default async function HomePage() {
                   {state !== "ok" ? (
                     <span className={styles.gaugeNote}>
                       {state === "over"
-                        ? "Past this ceiling: check what it changes for you with your accountant."
+                        ? "Past this ceiling: see what it changes above, and check with your accountant."
                         : `${width}% of the way: worth planning ahead.`}
                     </span>
                   ) : null}

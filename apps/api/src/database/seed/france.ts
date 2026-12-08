@@ -60,7 +60,7 @@ export const franceLegalForms: LegalFormSeed[] = [
     sortOrder: 1,
     rules: {
       // VAT franchise ("franchise en base"). A micro-entrepreneur who opts for VAT switches to the EI rules.
-      vat: { charged: false, rates: [], defaultRateCode: null },
+      vat: { charged: false, rates: [], defaultRateCode: null, exemptionMentionKey: "vat_exemption" },
       company: { requiredFields: ["siren", "address"] },
       mentions: [
         {
@@ -79,31 +79,59 @@ export const franceLegalForms: LegalFormSeed[] = [
         },
       ],
       thresholds: [
-        // Micro regime ceilings 2026-2028 (yearly revenue excluding VAT).
+        // Micro regime ceilings 2026-2028 (yearly revenue excluding VAT). The regime ends on 1 January after two
+        // calendar years over the ceiling in a row; the business stays an EI, au réel.
         {
           key: "micro_ceiling_sales",
           label: "Plafond micro : ventes",
           amountMinor: 20_310_000,
           warnAtBp: 8000,
+          activity: "sales",
+          effect: "leave_regime",
+          exitTo: "ei",
         },
         {
           key: "micro_ceiling_services",
           label: "Plafond micro : services",
           amountMinor: 8_360_000,
           warnAtBp: 8000,
+          activity: "services",
+          effect: "leave_regime",
+          exitTo: "ei",
         },
-        // VAT franchise thresholds (base) in force in 2026.
+        // VAT franchise thresholds in force in 2026: past the base, VAT from 1 January next year; past the higher
+        // threshold ("seuil majoré"), VAT from the day it is crossed.
         {
           key: "vat_franchise_sales",
           label: "Franchise TVA : ventes",
           amountMinor: 8_500_000,
           warnAtBp: 8000,
+          activity: "sales",
+          effect: "vat_next_year",
+        },
+        {
+          key: "vat_franchise_sales_major",
+          label: "Franchise TVA : ventes, seuil majoré",
+          amountMinor: 9_350_000,
+          warnAtBp: 8000,
+          activity: "sales",
+          effect: "vat_immediately",
         },
         {
           key: "vat_franchise_services",
           label: "Franchise TVA : services",
           amountMinor: 3_750_000,
           warnAtBp: 8000,
+          activity: "services",
+          effect: "vat_next_year",
+        },
+        {
+          key: "vat_franchise_services_major",
+          label: "Franchise TVA : services, seuil majoré",
+          amountMinor: 4_125_000,
+          warnAtBp: 8000,
+          activity: "services",
+          effect: "vat_immediately",
         },
       ],
       // Social contributions on cashed revenue, 2026 (estimate shown to the user, never a tax statement).
@@ -181,6 +209,7 @@ export const FRANCE_SOURCES = [
   "https://entreprendre.service-public.gouv.fr/vosdroits/F37353",
   "https://www.legifrance.gouv.fr/codes/article_lc/LEGIARTI000045150248", // C. com. L441-10
   "https://www.legifrance.gouv.fr/codes/article_lc/LEGIARTI000006309293", // CGI art. 293 B
+  "https://www.economie.gouv.fr/entreprises/gerer-sa-micro-entreprise/micro-entreprise-que-se-passe-t-il-quand-le-seuil-de-chiffre-daffaires-est-depasse",
 ];
 
 /** Countries listed in the UI but not built yet ("coming soon"). */
