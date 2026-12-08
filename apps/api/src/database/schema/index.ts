@@ -3,3 +3,4 @@ export * from "./reference.js";
 export * from "./identity.js";
 export * from "./billing.js";
 export * from "./audit.js";
+export * from "./reminders.js";

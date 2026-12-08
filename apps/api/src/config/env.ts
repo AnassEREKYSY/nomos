@@ -55,6 +55,15 @@ const envSchema = z
     SESSION_TTL_DAYS: z.coerce.number().int().min(1).max(90).default(30),
     /** A session unused for this many days ends, whatever its absolute expiry. */
     SESSION_IDLE_DAYS: z.coerce.number().int().min(1).max(30).default(7),
+    /**
+     * Email provider for reminders, as an SMTP URL (smtps://user:password@host:465). Any provider works; Brevo has
+     * a free plan. Without it, reminders are kept as "not sent" with a reason, never reported as sent.
+     */
+    SMTP_URL: z.url().optional(),
+    /** The sender address, on a domain the provider has verified. Shown as "Company via Nomos". */
+    MAIL_FROM: z.email("must be an email address").optional(),
+    /** When the worker looks for invoices to chase (cron, UTC). Default: five past every hour. */
+    REMINDER_SCAN_CRON: z.string().default("5 * * * *"),
   })
   .transform((env, ctx) => {
     if (env.NODE_ENV === "production") {
@@ -62,6 +71,10 @@ const envSchema = z
         if (!env[key]) ctx.addIssue({ code: "custom", path: [key], message: "is required in production" });
       }
       if (!env.WEB_ORIGIN || !env.DATABASE_URL || !env.REDIS_URL) return z.NEVER;
+    }
+    if (env.SMTP_URL && !env.MAIL_FROM) {
+      ctx.addIssue({ code: "custom", path: ["MAIL_FROM"], message: "is required when SMTP_URL is set" });
+      return z.NEVER;
     }
     return {
       ...env,
