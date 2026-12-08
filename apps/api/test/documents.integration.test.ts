@@ -780,6 +780,9 @@ describe.skipIf(!ownerUrl)("quotes, invoices and credit notes (integration)", ()
       expect((await deposit(a, quote.id, { percentBp: 6000 })).statusCode).toBe(201);
       expect((await deposit(a, quote.id, { percentBp: 5000 })).statusCode).toBe(409);
       expect((await deposit(a, quote.id, { amountMinor: 52_400 })).statusCode).toBe(201); // the 40 % left
+      const covered = await deposit(a, quote.id, { percentBp: 1 });
+      expect(covered.statusCode).toBe(409);
+      expect(covered.json().message).toBe("This quote is fully covered by its deposits");
       expect((await deposit(a, quote.id, {})).statusCode).toBe(400);
       const draft = (
         await call("POST", `/companies/${a.companyId}/quotes`, a, { clientId: a.clientId, lines: TWO_RATES })

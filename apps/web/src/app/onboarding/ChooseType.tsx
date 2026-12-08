@@ -67,7 +67,7 @@ export function ChooseType() {
                 <span>Rules of 2026</span>
               </button>
             ) : (
-              <Link key={c.code} href={`/soon/country-${c.code.toLowerCase()}`} className={styles.country}>
+              <Link key={c.code} href={`/onboarding/soon/${c.code.toLowerCase()}`} className={styles.country}>
                 <span className={styles.countryName}>{c.name}</span>
                 <span className={styles.soon}>Soon</span>
               </Link>
