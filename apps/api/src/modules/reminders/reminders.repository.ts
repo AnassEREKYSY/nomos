@@ -65,6 +65,15 @@ export class RemindersRepository {
   }
 
   /** Locks the invoice, so a payment being recorded at the same moment either lands first or waits. */
+  /**
+   * Serialises reminder sends within one company until the transaction ends, so the daily allowance is counted
+   * one send at a time: parallel requests would otherwise each count only the claims already committed. Always
+   * taken before the invoice lock, in that order everywhere.
+   */
+  async lockCompanySends(tx: Transaction, companyId: string): Promise<void> {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`reminders:${companyId}`}, 0))`);
+  }
+
   async lockInvoice(tx: Transaction, companyId: string, invoiceId: string): Promise<void> {
     await tx
       .select({ id: invoices.id })

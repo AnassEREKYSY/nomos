@@ -126,7 +126,8 @@ Security is layered so that one mistake does not expose data.
 - **Logs:** a failed query is logged as its PostgreSQL code, constraint and table, never with its SQL text or
   parameters, which hold client names, addresses and emails. Provider errors have credentials masked.
 - **Email:** at most 30 reminder emails per company in 24 hours, 5 in a company's first week, checked in the same
-  transaction as the claim. Reminders go out under Nomos's sender to addresses users type, so without a cap one new
+  transaction as the claim, under a per-company lock so parallel requests can't pass it together. Failed sends
+  don't count; once the provider reports bounces, they should. Reminders go out under Nomos's sender to addresses users type, so without a cap one new
   account could mass-mail strangers.
 - **Register lookups:** 20 a minute per session and 50 a day per account. Signing in again gives a new session,
   not a new allowance.

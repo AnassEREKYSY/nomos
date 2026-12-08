@@ -7,7 +7,7 @@ import {
   Logger,
 } from "@nestjs/common";
 import { BaseExceptionFilter } from "@nestjs/core";
-import { pgCode, safeErrorText } from "./safe-error.js";
+import { isQueryError, pgCode, safeErrorText } from "./safe-error.js";
 
 /** PostgreSQL error codes that mean "the request broke a rule", not "the server broke". */
 const STATUS_BY_CODE: Record<string, [HttpStatus, string]> = {
@@ -30,7 +30,7 @@ export class DatabaseErrorFilter extends BaseExceptionFilter {
     const code = exception instanceof HttpException ? undefined : pgCode(exception);
     const mapped = code ? STATUS_BY_CODE[code] : undefined;
     if (!mapped) {
-      if (!code) return super.catch(exception, host);
+      if (!code && !isQueryError(exception)) return super.catch(exception, host);
       // An unexpected database error: logged without the query text, which holds personal data.
       this.logger.error(`Query failed: ${safeErrorText(exception)}`);
       return super.catch(new InternalServerErrorException(), host);

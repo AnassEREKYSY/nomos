@@ -20,6 +20,25 @@ describe("safe error text", () => {
     expect(text).not.toMatch(/Atelier|@/);
   });
 
+  it("keeps a query's parameters out even when the connection failed and there is no SQLSTATE", () => {
+    const error = Object.assign(
+      new Error('Failed query: select * from "clients" where email = $1 params: compta@atelier-martin.fr'),
+      {
+        name: "DrizzleQueryError",
+        query: "select …",
+        params: ["compta@atelier-martin.fr"],
+        cause: new Error("Connection terminated unexpectedly"),
+      },
+    );
+    expect(safeErrorText(error)).toBe("query failed (Error)");
+    const reset = Object.assign(new Error("Failed query: … params: Atelier Martin"), {
+      query: "select …",
+      params: ["Atelier Martin"],
+      cause: Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }),
+    });
+    expect(safeErrorText(reset)).toBe("query failed (ECONNRESET)");
+  });
+
   it("masks credentials in a provider error and caps its length", () => {
     const text = safeErrorText(
       new Error(`connect failed smtp://user:secret@smtp.example.com ${"x".repeat(400)}`),

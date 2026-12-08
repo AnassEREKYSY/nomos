@@ -465,6 +465,21 @@ describe.skipIf(!ownerUrl)("reminders (integration)", () => {
       expect(later.statusCode, later.body).toBe(201);
     });
 
+    it("holds the allowance when many reminders are sent at the same moment", async () => {
+      const a = await account();
+      const invoices = [];
+      for (let i = 0; i < 12; i += 1) invoices.push(await issued(a));
+      const results = await Promise.all(
+        invoices.map((invoice) =>
+          call("POST", `/companies/${a.companyId}/invoices/${invoice.id}/reminders`, a),
+        ),
+      );
+      const codes = results.map((r) => r.statusCode);
+      expect(codes.filter((code) => code === 201)).toHaveLength(5);
+      expect(codes.filter((code) => code === 429)).toHaveLength(7);
+      expect(sentTo(a)).toHaveLength(5);
+    });
+
     it("asks for the client's email first, and refuses a paid invoice", async () => {
       const noEmail = await account({ withEmail: false });
       const invoice = await issued(noEmail);

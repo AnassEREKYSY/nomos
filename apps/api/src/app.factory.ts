@@ -42,6 +42,11 @@ export async function createApp(): Promise<NestFastifyApplication> {
   // Limits are opt-in per route (auth routes). Counters live in Redis so they hold across API instances.
   const rateLimitRedis = env.REDIS_URL ? createRedis(env.REDIS_URL) : null;
   if (rateLimitRedis && !(await redisReady(rateLimitRedis, 5_000))) {
+    // Production stops instead, like the database role check: the container restarts and tries again.
+    if (env.NODE_ENV === "production") {
+      rateLimitRedis.disconnect();
+      throw new Error("Redis did not answer within 5 s: refusing to start without rate limits");
+    }
     Logger.warn("Redis did not answer within 5 s: starting with rate limits off until it does", "Bootstrap");
   }
   await app.register(rateLimit, {

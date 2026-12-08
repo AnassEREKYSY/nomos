@@ -177,7 +177,9 @@ export class RemindersService {
     let replyTo: string | null = null;
     let tone: ReminderTone = scheduledTone ?? "friendly";
     const claimed = await withTenant(this.db.db, scope, async (tx) => {
-      // Lock, then read in the same transaction: one connection, and a payment either lands first or waits.
+      // Company, then invoice, then read in the same transaction: the daily allowance is counted one send at a
+      // time, and a payment either lands first or waits.
+      await this.repo.lockCompanySends(tx, scope.companyId);
       await this.repo.lockInvoice(tx, scope.companyId, invoiceId);
       invoice = await this.invoices.read(tx, scope, invoiceId);
       if (invoice.kind === "credit_note" || !OPEN.has(invoice.status) || invoice.amountDueMinor === 0) {

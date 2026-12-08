@@ -7,8 +7,26 @@ export function pgCode(error: unknown): string | undefined {
   return pgField(error, "code", /^[0-9A-Z]{5}$/);
 }
 
+/** A failed query from Drizzle: its message holds the SQL and the parameters, whatever went wrong underneath. */
+export function isQueryError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const e = error as { name?: unknown; query?: unknown; params?: unknown };
+  return e.name === "DrizzleQueryError" || ("query" in e && "params" in e);
+}
+
 export function safeErrorText(error: unknown): string {
   const code = pgCode(error);
+  if (!code && isQueryError(error)) {
+    // No SQLSTATE: the connection failed, timed out or reset. Keep the cause's kind, never the query.
+    const cause = (error as { cause?: unknown }).cause;
+    const kind =
+      (cause && typeof cause === "object" && typeof (cause as { code?: unknown }).code === "string"
+        ? (cause as { code: string }).code
+        : cause instanceof Error
+          ? cause.name
+          : undefined) ?? "unknown cause";
+    return `query failed (${kind})`;
+  }
   if (code) {
     const constraint = pgField(error, "constraint");
     const table = pgField(error, "table");
