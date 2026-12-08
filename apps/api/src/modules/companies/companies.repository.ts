@@ -171,6 +171,17 @@ export class CompaniesRepository {
     });
   }
 
+  /** How many companies the user owns. */
+  async ownedCount(userId: string): Promise<number> {
+    const [row] = await withTenant(this.database.db, { companyId: null, userId }, (tx) =>
+      tx
+        .select({ count: sql<number>`count(*)::int` })
+        .from(memberships)
+        .where(and(eq(memberships.userId, userId), eq(memberships.role, "owner"))),
+    );
+    return row?.count ?? 0;
+  }
+
   /** Whether one of the user's companies has this SIREN: a second click on "create" mustn't make a twin. */
   async sirenInUseByUser(userId: string, siren: string): Promise<boolean> {
     const rows = await withTenant(this.database.db, { companyId: null, userId }, (tx) =>

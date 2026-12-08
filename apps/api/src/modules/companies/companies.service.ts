@@ -28,7 +28,20 @@ export class CompaniesService {
     private readonly rules: RulesService,
   ) {}
 
+  /**
+   * A person runs a few businesses, not hundreds: past this, creating companies is a script, and each one opens
+   * its own numbering, sequences and reminder allowance.
+   */
+  private async assertBelowCap(userId: string): Promise<void> {
+    if ((await this.companies.ownedCount(userId)) >= MAX_OWNED_COMPANIES) {
+      throw new ConflictException(
+        `You already own ${MAX_OWNED_COMPANIES} companies, the most one account can have`,
+      );
+    }
+  }
+
   async create(userId: string, input: CreateCompanyInput): Promise<CreatedCompany> {
+    await this.assertBelowCap(userId);
     const country = await this.reference.findCountry(input.countryCode);
     if (!country?.isAvailable) throw new BadRequestException("This country is not available yet");
     const legalForm = (await this.reference.listLegalForms(country.code)).find(
@@ -120,6 +133,7 @@ export class CompaniesService {
   async successor(userId: string, companyId: string, input: SuccessorInput): Promise<CreatedSuccessor> {
     const current = await this.companies.profile(userId, companyId);
     if (!current) throw new NotFoundException("Company not found");
+    await this.assertBelowCap(userId);
     const countryCode = current.company.countryCode;
     const legalForm = (await this.reference.listLegalForms(countryCode)).find(
       (f) => f.code === input.legalFormCode,
@@ -191,5 +205,8 @@ export function missingFields(rules: ResolvedRules, input: CreateCompanyInput): 
     (field) => !(present[field] ?? Boolean(input.identifiers[field])),
   );
 }
+
+/** Companies one account can own. */
+export const MAX_OWNED_COMPANIES = 10;
 
 const isVatLiable = (from: string | null, today: string) => from !== null && from <= today;

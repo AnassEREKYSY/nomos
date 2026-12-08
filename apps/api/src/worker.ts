@@ -4,6 +4,7 @@ import { NestFactory } from "@nestjs/core";
 import { Queue, Worker } from "bullmq";
 import { Redis } from "ioredis";
 import { loadEnv } from "./config/env.js";
+import { MaintenanceService } from "./modules/maintenance/maintenance.service.js";
 import { RemindersService } from "./modules/reminders/reminders.service.js";
 import { WorkerModule } from "./worker.module.js";
 
@@ -22,6 +23,7 @@ async function bootstrap(): Promise<void> {
     logger: ["error", "warn", "log"],
   });
   const reminders = app.get(RemindersService);
+  const maintenance = app.get(MaintenanceService);
   const connection = new Redis(env.REDIS_URL, { maxRetriesPerRequest: null });
 
   const queue = new Queue(QUEUE, { connection });
@@ -30,10 +32,21 @@ async function bootstrap(): Promise<void> {
     { pattern: env.REMINDER_SCAN_CRON, tz: "UTC" },
     { name: "scan", opts: { removeOnComplete: 100, removeOnFail: 500 } },
   );
+  // Once a day, at a quiet hour: sessions and email links that ended more than 30 days ago.
+  await queue.upsertJobScheduler(
+    "auth-purge",
+    { pattern: "17 3 * * *", tz: "UTC" },
+    { name: "purge", opts: { removeOnComplete: 30, removeOnFail: 100 } },
+  );
 
   const worker = new Worker(
     QUEUE,
     async (job) => {
+      if (job.name === "purge") {
+        const purged = await maintenance.purgeExpiredAuth();
+        Logger.log(`Auth purge: ${JSON.stringify(purged)}`, "Worker");
+        return purged;
+      }
       if (job.name !== "scan") return null;
       const result = await reminders.scan(new Date());
       Logger.log(`Reminder scan: ${JSON.stringify(result)}`, "Worker");
