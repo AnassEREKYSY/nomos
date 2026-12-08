@@ -64,6 +64,7 @@ const client = await (
     await call("POST", `/companies/${company.id}/clients`, {
       kind: "business",
       name: "Łukasz Żółć Ateliér",
+      siren: "732829320",
       addressLine1: "4 quai Saint-Antoine",
       postalCode: "69002",
       city: "Lyon",
@@ -76,6 +77,7 @@ const draft = await (
   await expectStatus(
     await call("POST", `/companies/${company.id}/invoices`, {
       clientId: client.id,
+      operationCategory: "services",
       lines: [{ description: "Identité visuelle", quantity: "1", unitPriceMinor: 120_000, vatRateBp: 2000 }],
     }),
     201,
