@@ -1,15 +1,22 @@
 # Base images are pinned by digest (Dockerfiles, production compose): Dependabot proposes the new digest when the
-# tag moves, so security fixes in node, postgres and redis arrive as a reviewed PR, never silently.
+# tag moves, so security fixes in node, postgres and redis arrive as a reviewed PR, never silently. Major versions
+# (node 22 → 26, postgres 17 → 18) are a project decision, not a weekly bump: they are left out here.
 version: 2
 updates:
   - package-ecosystem: docker
     directories: ["/apps/api", "/apps/web"]
     schedule:
       interval: weekly
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: docker-compose
     directory: "/deploy"
     schedule:
       interval: weekly
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: "/"
     schedule:

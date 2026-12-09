@@ -39,7 +39,11 @@ test("a country that isn't ready yet opens its coming-soon page", async ({ page 
   await page.getByRole("button", { name: "Create account" }).click();
   await expect(page).toHaveURL(/\/onboarding$/);
   await page.getByRole("link", { name: /Belgique/ }).click();
-  await expect(page).toHaveURL(/\/soon\/country-be$/);
+  await expect(page).toHaveURL(/\/onboarding\/soon\/be$/);
+  // It stays there: no company yet, and the page doesn't need one.
+  await expect(page.getByRole("heading", { name: "Belgium is coming" })).toBeVisible();
+  await page.getByRole("link", { name: "← Choose another country" }).click();
+  await expect(page).toHaveURL(/\/onboarding$/);
 });
 
 test("after sign-out, Back does not show the workspace", async ({ page }) => {

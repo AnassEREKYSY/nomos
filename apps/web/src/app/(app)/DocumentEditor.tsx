@@ -236,7 +236,7 @@ export function DocumentEditor({
           if (caught instanceof ApiError && caught.status === 409) {
             // Changed in another tab or by a colleague: never overwrite their work.
             setConflict(true);
-            setSaveError("This draft was changed somewhere else. Reload the page to see the latest version.");
+            setSaveError(null);
           } else if (caught instanceof ApiError) {
             const byField: Record<string, string> = {};
             for (const issue of caught.issues) {
@@ -273,11 +273,12 @@ export function DocumentEditor({
 
   // Leaving with edits not yet on the server asks first.
   useEffect(() => {
-    if (!dirty) return;
+    // After a conflict the edits can't be saved: the Reload button must not ask "Leave site?" first.
+    if (!dirty || conflict) return;
     const warn = (event: BeforeUnloadEvent) => event.preventDefault();
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
-  }, [dirty]);
+  }, [dirty, conflict]);
 
   // A refused issue moves focus to the summary of what is wrong.
   useEffect(() => {
@@ -416,7 +417,7 @@ export function DocumentEditor({
             <button type="button" className={styles.pdfLink} onClick={openPdf} disabled={issuing}>
               Preview PDF
             </button>
-            <Button onClick={issue} disabled={issuing || doc.lines.length + rows.length === 0}>
+            <Button onClick={issue} disabled={issuing || conflict || doc.lines.length + rows.length === 0}>
               {issuing ? "Issuing…" : issueLabel}
             </Button>
           </div>
@@ -446,13 +447,25 @@ export function DocumentEditor({
             ) : null}
           </div>
         ) : null}
-        {saveError ? (
+        {conflict ? (
+          <div role="alert" className={styles.issues}>
+            <strong>This draft was changed somewhere else</strong>
+            <p>
+              Another tab or a colleague saved a newer version. Your last edits weren’t saved, so nothing of
+              theirs is overwritten. Reload to see their version, then make your change again.
+            </p>
+            <Button variant="secondary" onClick={() => window.location.reload()}>
+              Reload the draft
+            </Button>
+          </div>
+        ) : saveError ? (
           <p role="alert" className={styles.issues}>
             {saveError}
           </p>
         ) : null}
 
-        <fieldset className={styles.fieldset} disabled={issuing}>
+        {/* After a conflict the draft is read-only: typing on would only pile up edits that can't be saved. */}
+        <fieldset className={styles.fieldset} disabled={issuing || conflict}>
           <section className={styles.section} aria-labelledby="client-title">
             <h2 id="client-title" className={styles.sectionTitle}>
               Client

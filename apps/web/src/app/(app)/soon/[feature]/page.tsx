@@ -36,21 +36,6 @@ const FEATURES: Record<string, Feature> = {
     heading: "Your products and services",
     text: "Save your prices and VAT rates once, reuse them everywhere.",
   },
-  "country-be": {
-    title: "Belgique",
-    heading: "Belgium is coming",
-    text: "Belgian legal mentions and VAT rules are being prepared.",
-  },
-  "country-ma": {
-    title: "Maroc",
-    heading: "Morocco is coming",
-    text: "Moroccan legal mentions and tax rules are being prepared.",
-  },
-  "country-us": {
-    title: "United States",
-    heading: "The United States are coming",
-    text: "State sales tax and US invoice rules are being prepared.",
-  },
 };
 
 export async function generateMetadata({

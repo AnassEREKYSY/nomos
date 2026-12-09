@@ -54,7 +54,8 @@ export const config = {
   // Everything except Next's static assets, the tab icons (shown on the sign-in page too) and prefetches.
   matcher: [
     {
-      source: "/((?!_next/static|_next/image|favicon.ico|icon.svg|apple-icon.png).*)",
+      // Anchored: only those exact files skip the proxy, never a page whose path merely starts like one.
+      source: "/((?!_next/static/|_next/image$|favicon\\.ico$|icon\\.svg$|apple-icon\\.png$).*)",
       missing: [{ type: "header", key: "next-router-prefetch" }],
     },
   ],

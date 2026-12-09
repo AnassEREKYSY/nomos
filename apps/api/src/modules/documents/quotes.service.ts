@@ -239,6 +239,9 @@ export class QuotesService {
         for (const rate of d.vatByRate)
           baseByRate.set(rate.rateBp, (baseByRate.get(rate.rateBp) ?? 0) + rate.baseMinor);
       const takenTotal = earlier.reduce((sum, d) => sum + d.totalMinor, 0);
+      if (quote.totalMinor - takenTotal <= depositTolerance(quote.vatByRate.length)) {
+        throw new ConflictException("This quote is fully covered by its deposits");
+      }
       if (
         depositAsked(quote.totalMinor, input) >
         quote.totalMinor - takenTotal + depositTolerance(quote.vatByRate.length)
