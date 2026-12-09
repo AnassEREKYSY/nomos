@@ -273,11 +273,12 @@ export function DocumentEditor({
 
   // Leaving with edits not yet on the server asks first.
   useEffect(() => {
-    if (!dirty) return;
+    // After a conflict the edits can't be saved: the Reload button must not ask "Leave site?" first.
+    if (!dirty || conflict) return;
     const warn = (event: BeforeUnloadEvent) => event.preventDefault();
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
-  }, [dirty]);
+  }, [dirty, conflict]);
 
   // A refused issue moves focus to the summary of what is wrong.
   useEffect(() => {

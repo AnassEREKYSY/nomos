@@ -28,17 +28,22 @@ const COUNTRIES: Record<string, { name: string; heading: string; text: string }>
   },
 };
 
+/** Own keys only: "constructor" or "toString" in the URL is a 404, not an empty page. */
+function countryOf(code: string) {
+  return Object.hasOwn(COUNTRIES, code) ? COUNTRIES[code as keyof typeof COUNTRIES] : undefined;
+}
+
 export async function generateMetadata({
   params,
 }: {
   params: Promise<{ country: string }>;
 }): Promise<Metadata> {
-  const country = COUNTRIES[(await params).country];
+  const country = countryOf((await params).country);
   return { title: country ? `${country.name} · Nomos` : "Nomos" };
 }
 
 export default async function CountrySoonPage({ params }: { params: Promise<{ country: string }> }) {
-  const country = COUNTRIES[(await params).country];
+  const country = countryOf((await params).country);
   if (!country) notFound();
   if (!(await serverGet<{ user: SessionUser }>("/auth/me"))) redirect("/sign-in");
   return (
