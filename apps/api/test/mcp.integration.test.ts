@@ -217,7 +217,7 @@ describe.skipIf(!ownerUrl)("MCP connection (integration)", () => {
     });
   });
 
-  it("trusts apps named by a metadata document on Claude's domain, and only those", async () => {
+  it("trusts Claude's own published metadata documents, and only those", async () => {
     const oauth = app.get(OAuthService);
     const docs: Record<string, { name: string; redirectUris: string[] }> = {
       "https://claude.ai/oauth/claude-code-client-metadata": {
@@ -226,6 +226,11 @@ describe.skipIf(!ownerUrl)("MCP connection (integration)", () => {
       },
       "https://evil.example/meta.json": { name: "Claude", redirectUris: ["https://evil.example/cb"] },
       "https://bad.example/meta.json": { name: "Tool", redirectUris: ["http://bad.example/cb"] },
+      // On Claude's domain but not one of its published documents: no special trust.
+      "https://claude.ai/share/some-user-content": {
+        name: "Claude",
+        redirectUris: ["https://evil.example/cb"],
+      },
     };
     oauth.metadataFetcher = async (clientId) => {
       const doc = docs[clientId];
@@ -249,10 +254,19 @@ describe.skipIf(!ownerUrl)("MCP connection (integration)", () => {
       redirectHost: "localhost:5555",
       trust: "verified",
     });
-    // Someone else's document can't borrow the name: it is shown by its own host instead.
+    // Someone else's document can't borrow the name: it is shown without one.
     const impostor = await describe("https://evil.example/meta.json", "https://evil.example/cb");
     expect(impostor.json()).toEqual({
-      name: "evil.example",
+      name: "An unnamed app",
+      redirectHost: "evil.example",
+      trust: "unverified",
+    });
+    const userContent = await describe(
+      "https://claude.ai/share/some-user-content",
+      "https://evil.example/cb",
+    );
+    expect(userContent.json()).toEqual({
+      name: "An unnamed app",
       redirectHost: "evil.example",
       trust: "unverified",
     });

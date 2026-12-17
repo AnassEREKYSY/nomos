@@ -19,7 +19,8 @@ connector docs before submitting, they change.
 
 ## What the owner still has to do
 
-- [ ] A contact email for the listing and the privacy page (the privacy page points to GitHub for now)
+- [ ] A contact email for the listing and the privacy page: set `CONTACT_EMAIL=you@example.com` in the server's
+      `.env` and redeploy (until then the privacy page points to the GitHub project)
 - [ ] Test every tool once more with the MCP Inspector and as a custom connector, as the portal asks you to confirm
 - [ ] A short description, a logo and 3 example prompts for the listing (use the ones on the "Connect to Claude"
       page)

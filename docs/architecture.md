@@ -250,7 +250,9 @@ Every request carries a bearer token and gets a fresh server bound to that token
 - **Metadata documents:** an app may use an https URL as its client id, publishing its name and redirects there.
   Nomos fetches it (https and port 443 only, a host name, every resolved address public, connecting to the checked
   address, no redirects, 5 s, 16 KB), refreshes it daily, and applies the same name rules. A document on claude.ai
-  or claude.com makes the app verified, even with a loopback redirect (Claude Code).
+  or claude.com is not enough to be verified: only the exact documents Anthropic publishes are (Claude Code's
+  today), since claude.ai also serves content its users publish. One fetch per document at a time, refreshed daily;
+  a document that can't be refreshed keeps working for a week from its last good copy.
 - **Consent:** `/oauth/authorize` in the web app. A signed-out visitor signs in and comes back to the same request;
   sign-in only ever returns to that page. Unknown apps or unregistered redirects get an error page, never a redirect.
   The page leads with where the app sends people back, not with the name it chose; apps that don't return to

@@ -110,11 +110,17 @@ const VERIFIED_HOSTS = new Set(["claude.ai", "claude.com"]);
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 /**
- * How the consent page should present an app. An app named by a metadata URL on claude.ai or claude.com is Claude,
- * wherever it sends people back (Claude Code uses this computer); otherwise it goes by where it sends people back.
+ * The exact metadata documents Anthropic publishes for its apps. Pinned, not the whole domain: claude.ai also
+ * serves content people publish, and this one label is what the consent page's warning rests on.
+ */
+const VERIFIED_METADATA_URLS = new Set(["https://claude.ai/oauth/claude-code-client-metadata"]);
+
+/**
+ * How the consent page should present an app. Claude's own published documents are Claude wherever they send
+ * people back (Claude Code uses this computer); every other app goes by where it sends people back.
  */
 export function trustOf(redirectUri: string, clientId = ""): "verified" | "local" | "unverified" {
-  if (isMetadataUrl(clientId) && VERIFIED_HOSTS.has(new URL(clientId).hostname)) return "verified";
+  if (VERIFIED_METADATA_URLS.has(clientId)) return "verified";
   const host = new URL(redirectUri).hostname;
   if (VERIFIED_HOSTS.has(host)) return "verified";
   return LOOPBACK.has(host) ? "local" : "unverified";
@@ -296,13 +302,32 @@ export class OAuthService {
   private async client(clientId: string): Promise<ClientRow | null> {
     if (!isMetadataUrl(clientId)) return this.repository.findClient(clientId);
     const stored = await this.repository.findClient(clientId);
-    if (stored && Date.now() - stored.createdAt.getTime() < 24 * 3600_000) return stored;
+    const age = stored ? Date.now() - stored.createdAt.getTime() : Infinity;
+    if (stored && age < 24 * 3600_000) return stored;
+    // One fetch at a time per document, however many consent pages ask for it at once.
+    let pending = this.fetching.get(clientId);
+    if (!pending) {
+      pending = this.refresh(clientId).finally(() => this.fetching.delete(clientId));
+      this.fetching.set(clientId, pending);
+    }
+    const fresh = await pending;
+    // A document that can't be fetched right now: the copy known from the last week keeps a working app working.
+    if (!fresh && stored && age < 7 * 24 * 3600_000) return stored;
+    return fresh;
+  }
+
+  private readonly fetching = new Map<string, Promise<ClientRow | null>>();
+
+  /** Fetches a document and stores it. Null when it can't be fetched or breaks a rule: never trusted then. */
+  private async refresh(clientId: string): Promise<ClientRow | null> {
     try {
       const doc = await this.metadataFetcher(clientId);
       if (!doc.redirectUris.every(acceptableRedirectUri)) throw new Error("redirect_uris break the rules");
-      const host = new URL(clientId).hostname;
-      // The same name rules as registration; a name that breaks them is replaced by the app's own host.
-      const name = reservedName(doc.name, doc.redirectUris, clientId) ? host : cleanName(doc.name) || host;
+      // The same name rules as registration. A name that breaks them is not shown at all: even the document's own
+      // host could mislead (claude.ai serves content its users publish).
+      const name = reservedName(doc.name, doc.redirectUris, clientId)
+        ? "An unnamed app"
+        : cleanName(doc.name) || "An unnamed app";
       await this.repository.saveMetadataClient(clientId, name, doc.redirectUris);
       return this.repository.findClient(clientId);
     } catch (error) {
