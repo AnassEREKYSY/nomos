@@ -113,6 +113,53 @@ export function trustOf(redirectUri: string): "verified" | "local" | "unverified
   return LOOPBACK.has(host) ? "local" : "unverified";
 }
 
+/** Letters that look like Latin ones, from Cyrillic and Greek, and the digits people swap in. */
+const LOOKALIKES: Record<string, string> = {
+  а: "a",
+  с: "c",
+  е: "e",
+  о: "o",
+  р: "p",
+  х: "x",
+  у: "y",
+  і: "i",
+  ј: "j",
+  ѕ: "s",
+  һ: "h",
+  ԁ: "d",
+  ӏ: "l",
+  α: "a",
+  ο: "o",
+  ν: "v",
+  τ: "t",
+  ι: "i",
+  κ: "k",
+  ρ: "p",
+  ε: "e",
+  μ: "m",
+  η: "n",
+  "0": "o",
+  "1": "l",
+  "3": "e",
+  "4": "a",
+  "5": "s",
+  "7": "t",
+  "@": "a",
+  $: "s",
+  "|": "l",
+};
+
+/**
+ * What a name looks like, reduced to plain lowercase letters: accents off, look-alike letters and digits mapped,
+ * everything else dropped. "C1аude", "N.o.m.o.s" and "Ｃｌａｕｄｅ" all become what they imitate.
+ */
+export function nameSkeleton(name: string): string {
+  return [...name.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase()]
+    .map((char) => LOOKALIKES[char] ?? char)
+    .join("")
+    .replace(/[^a-z]/g, "");
+}
+
 /** OAuth 2.1 for MCP clients: open registration, PKCE-only public clients, short access tokens, rotating refresh. */
 @Injectable()
 export class OAuthService {
@@ -156,9 +203,10 @@ export class OAuthService {
     // Registration is open, so a name proves nothing. Names people trust can't be borrowed: never "Nomos", and
     // "Claude" only for an app that sends people back to Claude or to this computer (Claude Code and Claude
     // Desktop's local proxy sign in through a loopback address: the code never leaves the user's machine).
-    const borrowsNomos = /nomos/i.test(name);
+    const skeleton = nameSkeleton(name);
+    const borrowsNomos = skeleton.includes("nomos");
     const borrowsClaude =
-      /claude|anthropic/i.test(name) && (uris as string[]).some((uri) => trustOf(uri) === "unverified");
+      /claude|anthropic/.test(skeleton) && (uris as string[]).some((uri) => trustOf(uri) === "unverified");
     if (borrowsNomos || borrowsClaude) {
       throw new OAuthError("invalid_client_metadata", "This app name is reserved");
     }
