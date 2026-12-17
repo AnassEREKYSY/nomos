@@ -45,3 +45,12 @@
   display: flex;
   gap: 12px;
 }
+
+.warning {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #fff4e5;
+  color: #7a4a00;
+  font-size: 0.9rem;
+}

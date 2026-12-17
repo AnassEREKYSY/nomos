@@ -34,7 +34,7 @@ export default async function AuthorizePage({ searchParams }: { searchParams: Pr
 
   const client =
     one(params.response_type) === "code" && request.clientId && request.redirectUri
-      ? await serverFind<{ name: string; redirectHost: string }>(
+      ? await serverFind<{ name: string; redirectHost: string; trust: "verified" | "local" | "unverified" }>(
           `/oauth/clients/${encodeURIComponent(request.clientId)}?redirect_uri=${encodeURIComponent(request.redirectUri)}`,
         )
       : undefined;

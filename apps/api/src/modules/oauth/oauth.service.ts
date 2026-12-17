@@ -102,6 +102,17 @@ export function acceptableRedirectUri(value: unknown): value is string {
   return url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
 }
 
+/** Where Anthropic's apps send people back: the only apps the consent page calls verified. */
+const VERIFIED_HOSTS = new Set(["claude.ai", "claude.com"]);
+const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+/** How the consent page should present an app, from where it sends people back. */
+export function trustOf(redirectUri: string): "verified" | "local" | "unverified" {
+  const host = new URL(redirectUri).hostname;
+  if (VERIFIED_HOSTS.has(host)) return "verified";
+  return LOOPBACK.has(host) ? "local" : "unverified";
+}
+
 /** OAuth 2.1 for MCP clients: open registration, PKCE-only public clients, short access tokens, rotating refresh. */
 @Injectable()
 export class OAuthService {
@@ -142,6 +153,14 @@ export class OAuthService {
         .replace(/\p{Cc}/gu, "")
         .trim()
         .slice(0, 80) || "An unnamed app";
+    // Registration is open, so a name proves nothing. Names people trust can't be borrowed: never "Nomos", and
+    // "Claude" only for an app that really sends people back to Claude.
+    const borrowsNomos = /nomos/i.test(name);
+    const borrowsClaude =
+      /claude|anthropic/i.test(name) && !(uris as string[]).every((uri) => trustOf(uri) === "verified");
+    if (borrowsNomos || borrowsClaude) {
+      throw new OAuthError("invalid_client_metadata", "This app name is reserved");
+    }
     const clientId = newToken("nmo_client");
     await this.repository.createClient(clientId, name, uris as string[]);
     return {
@@ -160,10 +179,10 @@ export class OAuthService {
   async describe(
     clientId: string,
     redirectUri: string,
-  ): Promise<{ name: string; redirectHost: string } | null> {
+  ): Promise<{ name: string; redirectHost: string; trust: ReturnType<typeof trustOf> } | null> {
     const client = await this.repository.findClient(clientId);
     if (!client || !client.redirectUris.includes(redirectUri)) return null;
-    return { name: client.name, redirectHost: new URL(redirectUri).host };
+    return { name: client.name, redirectHost: new URL(redirectUri).host, trust: trustOf(redirectUri) };
   }
 
   /** The signed-in user said yes on the consent page: a single-use code, sent back to the app's redirect URI. */

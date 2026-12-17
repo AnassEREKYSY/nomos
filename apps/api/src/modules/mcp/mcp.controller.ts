@@ -1,7 +1,8 @@
-import { All, Controller, Req, Res, VERSION_NEUTRAL } from "@nestjs/common";
+import { All, Controller, Logger, Req, Res, VERSION_NEUTRAL } from "@nestjs/common";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { type FastifyReply, type FastifyRequest } from "fastify";
 import { Cache } from "../../common/cache.module.js";
+import { safeErrorText } from "../../common/safe-error.js";
 import { OAuthService } from "../oauth/oauth.service.js";
 import { McpTools } from "./mcp.tools.js";
 
@@ -54,7 +55,16 @@ export class McpController {
       void transport.close();
       void server.close();
     });
-    await server.connect(transport);
-    await transport.handleRequest(request.raw, reply.raw, request.body);
+    try {
+      await server.connect(transport);
+      await transport.handleRequest(request.raw, reply.raw, request.body);
+    } catch (error) {
+      // The reply is hijacked, so Nest's exception filters don't run: answer here if nothing was sent yet.
+      Logger.error(`MCP request failed: ${safeErrorText(error)}`, "Mcp");
+      if (!reply.raw.headersSent) {
+        reply.raw.writeHead(500, { "content-type": "application/json" });
+        reply.raw.end(JSON.stringify({ error: "server_error" }));
+      }
+    }
   }
 }

@@ -12,6 +12,7 @@ import {
   quoteStatuses,
 } from "@nomos/shared";
 import { z } from "zod";
+import { safeErrorText } from "../../common/safe-error.js";
 import { ENV } from "../../config/config.module.js";
 import { type Env } from "../../config/env.js";
 import { ClientsRepository } from "../clients/clients.repository.js";
@@ -153,7 +154,7 @@ export class McpTools {
           if (error instanceof ToolError) return failure(error.message);
           // Anything unexpected is logged here, and the agent only gets a generic sentence: no SQL, no stack.
           if (!(error instanceof z.ZodError) && !("getResponse" in (error as object))) {
-            Logger.error(`MCP tool failed: ${String(error)}`, "Mcp");
+            Logger.error(`MCP tool failed: ${safeErrorText(error)}`, "Mcp");
           }
           return failure(readable(error));
         }

@@ -275,10 +275,8 @@ export class AuthRepository {
             lockedUntil: null,
           })
           .where(eq(users.id, token.userId));
-        await tx
-          .update(sessions)
-          .set({ revokedAt: new Date() })
-          .where(and(eq(sessions.userId, token.userId), isNull(sessions.revokedAt)));
+        // The account is being taken back: every browser and every connected app the other person added ends.
+        await this.endAccess(tx, token.userId);
         await this.cancelAccountLinks(token.userId, tx);
         // After two moves (a → b → c) the second way back went to b, which may be the attacker's own address.
         // Only links issued after this one die: an earlier link always went to an earlier holder of the account,
@@ -379,23 +377,26 @@ export class AuthRepository {
   }
 
   /**
-   * Also disconnects every connected app (MCP): a password change, a reset or "sign out everywhere else" must end
-   * every way into the account, not only the browsers.
+   * Ends every way into the account but one browser: the other sessions and every connected app (MCP). A password
+   * change, a reset, "sign out everywhere else" and "This wasn't me" all go through endAccess, so no recovery path
+   * can forget the apps.
    */
   async revokeOtherSessions(userId: string, keepTokenHash: string): Promise<void> {
+    await this.db.transaction((tx) => this.endAccess(tx, userId, keepTokenHash));
+  }
+
+  private async endAccess(tx: Transaction, userId: string, keepTokenHash = ""): Promise<void> {
     const now = new Date();
-    await this.db.transaction(async (tx) => {
-      await tx
-        .update(sessions)
-        .set({ revokedAt: now })
-        .where(
-          and(eq(sessions.userId, userId), isNull(sessions.revokedAt), ne(sessions.tokenHash, keepTokenHash)),
-        );
-      await tx
-        .update(oauthGrants)
-        .set({ revokedAt: now })
-        .where(and(eq(oauthGrants.userId, userId), isNull(oauthGrants.revokedAt)));
-    });
+    await tx
+      .update(sessions)
+      .set({ revokedAt: now })
+      .where(
+        and(eq(sessions.userId, userId), isNull(sessions.revokedAt), ne(sessions.tokenHash, keepTokenHash)),
+      );
+    await tx
+      .update(oauthGrants)
+      .set({ revokedAt: now })
+      .where(and(eq(oauthGrants.userId, userId), isNull(oauthGrants.revokedAt)));
   }
 
   /** Serialises verification requests of one user until the transaction ends, so the hourly limit is exact. */

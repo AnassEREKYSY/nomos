@@ -49,13 +49,13 @@ describe.skipIf(!ownerUrl)("MCP connection (integration)", () => {
 
   let registrations = 0;
   // Registration is limited per address: each one here comes from its own, like separate apps would.
-  async function register(redirectUris = [REDIRECT]) {
+  async function register(redirectUris = [REDIRECT], name = "Claude") {
     registrations += 1;
     return app.inject({
       method: "POST",
       url: "/api/oauth/register",
       remoteAddress: `10.88.${registrations}.1`,
-      payload: { client_name: "Claude", redirect_uris: redirectUris, token_endpoint_auth_method: "none" },
+      payload: { client_name: name, redirect_uris: redirectUris, token_endpoint_auth_method: "none" },
     });
   }
 
@@ -168,7 +168,26 @@ describe.skipIf(!ownerUrl)("MCP connection (integration)", () => {
     expect((await register(["http://evil.example/cb"])).statusCode).toBe(400);
     expect((await register(["javascript:alert(1)"])).statusCode).toBe(400);
     expect((await register(["https://x.example/cb#frag"])).statusCode).toBe(400);
-    expect((await register(["http://localhost:6274/cb"])).statusCode).toBe(201);
+    expect((await register(["http://localhost:6274/cb"], "Inspector")).statusCode).toBe(201);
+  });
+
+  it("keeps the names people trust for the real apps, and says when an app is unverified", async () => {
+    expect((await register(["https://evil.example/cb"], "Claude")).statusCode).toBe(400);
+    expect((await register([REDIRECT], "Nomos sync")).statusCode).toBe(400);
+    expect((await register([REDIRECT], "Claude")).statusCode).toBe(201);
+    const { cookie } = await signUp();
+    const redirect = "https://agent.example/cb";
+    const other = (await register([redirect], "Helpful agent")).json().client_id as string;
+    const shown = await web(
+      "GET",
+      `/api/v1/oauth/clients/${other}?redirect_uri=${encodeURIComponent(redirect)}`,
+      cookie,
+    );
+    expect(shown.json()).toEqual({
+      name: "Helpful agent",
+      redirectHost: "agent.example",
+      trust: "unverified",
+    });
   });
 
   it("refuses an approval without PKCE, or for a redirect the app did not register", async () => {
@@ -353,6 +372,32 @@ describe.skipIf(!ownerUrl)("MCP connection (integration)", () => {
     expect((await mcp(two.access_token, "tools/list")).statusCode).toBe(200);
     await web("POST", "/api/v1/auth/sessions/sign-out-others", cookie);
     expect((await mcp(two.access_token, "tools/list")).statusCode).toBe(401);
+  });
+
+  it("disconnects every app when the owner takes the account back (This wasn't me)", async () => {
+    const { cookie, userId } = await signUp();
+    const conn = await connect(cookie);
+    const token = randomBytes(32).toString("base64url");
+    const email = (await admin.query("SELECT email FROM users WHERE id = $1", [userId])).rows[0].email;
+    await admin.query(
+      `INSERT INTO email_tokens (user_id, purpose, email, token_hash, expires_at)
+       VALUES ($1, 'revert_email', $2, $3, now() + interval '1 day')`,
+      [userId, email, createHash("sha256").update(token).digest("hex")],
+    );
+    const reverted = await app.inject({
+      method: "POST",
+      url: "/api/v1/auth/secure-account",
+      headers: { origin: ORIGIN },
+      payload: { token, newPassword: "a brand new passphrase" },
+    });
+    expect(reverted.statusCode).toBe(204);
+    expect((await mcp(conn.access_token, "tools/list")).statusCode).toBe(401);
+    const refreshed = await form("/api/oauth/token", {
+      grant_type: "refresh_token",
+      refresh_token: conn.refresh_token,
+      client_id: conn.clientId,
+    });
+    expect(refreshed.json().error).toBe("invalid_grant");
   });
 
   it("revokes through the RFC 7009 endpoint", async () => {

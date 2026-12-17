@@ -249,10 +249,14 @@ Every request carries a bearer token and gets a fresh server bound to that token
   endpoint (RFC 8707). Redirects must be https, or http on localhost.
 - **Consent:** `/oauth/authorize` in the web app. A signed-out visitor signs in and comes back to the same request;
   sign-in only ever returns to that page. Unknown apps or unregistered redirects get an error page, never a redirect.
+  The page leads with where the app sends people back, not with the name it chose; apps that don't return to
+  claude.ai, claude.com or this computer are labelled "Unverified app". Names with "Nomos" are refused, and
+  "Claude" or "Anthropic" only for apps that really return to Claude.
 - **Tokens:** access tokens live 1 hour, refresh tokens 30 days and rotate on use. Codes and refresh tokens are
   single use: a second use revokes the whole grant. Only SHA-256 hashes are stored.
 - **Ending a connection:** "Connected AI apps" on the profile page, the RFC 7009 revoke endpoint, or anything that
-  signs out other browsers (password change, reset, "Sign out everywhere else").
+  signs out other browsers (password change, reset, "Sign out everywhere else", "This wasn't me"). They all
+  go through one helper, so a new recovery path can't forget the apps.
 - **Tools:** read companies, the money overview, invoices, quotes, clients and products; create draft quotes and
   draft invoices. Nothing issues, sends, deletes or records a payment: those stay in the app. Each call goes
   through the same membership check and services as the web app, so row-level security and the rules apply.
