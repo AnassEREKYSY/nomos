@@ -11,7 +11,8 @@ import styles from "@/components/Form.module.css";
 import { api, ApiError } from "@/lib/api";
 import { pathAfterSignIn } from "@/lib/next-step";
 
-export function SignInForm() {
+/** next: a consent page to return to (already checked by safeOAuthReturn), or null for the usual page. */
+export function SignInForm({ next = null }: { next?: string | null }) {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
@@ -28,7 +29,7 @@ export function SignInForm() {
     setError(null);
     try {
       await api("/auth/sign-in", { method: "POST", body: parsed.data });
-      router.replace(await pathAfterSignIn());
+      router.replace(next ?? (await pathAfterSignIn()));
     } catch (caught) {
       setError(
         caught instanceof ApiError && caught.status === 429

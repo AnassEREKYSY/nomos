@@ -8,5 +8,6 @@ import { ProductsRepository } from "./products.repository.js";
   imports: [AuthModule, CompaniesModule],
   controllers: [ProductsController],
   providers: [ProductsRepository],
+  exports: [ProductsRepository],
 })
 export class ProductsModule {}

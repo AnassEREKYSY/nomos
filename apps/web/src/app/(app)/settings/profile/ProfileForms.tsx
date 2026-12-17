@@ -14,8 +14,24 @@ import styles from "./Profile.module.css";
 const message = (caught: unknown) =>
   caught instanceof ApiError ? caught.message : "Something went wrong. Check your connection and try again.";
 
-/** The signed-in person's own account: name, email, password, and where they are signed in. */
-export function ProfileForms({ me, sessions }: { me: Me; sessions: SessionInfo[] }) {
+/** An AI app (Claude, another agent) the person allowed to use their account over MCP. */
+export interface ConnectedApp {
+  id: string;
+  name: string;
+  createdAt: string;
+  lastUsedAt: string | null;
+}
+
+/** The signed-in person's own account: name, email, password, where they are signed in, and connected apps. */
+export function ProfileForms({
+  me,
+  sessions,
+  apps,
+}: {
+  me: Me;
+  sessions: SessionInfo[];
+  apps: ConnectedApp[];
+}) {
   return (
     <main className={`${page.page} ${docs.narrow}`}>
       <div className={page.top}>
@@ -36,6 +52,9 @@ export function ProfileForms({ me, sessions }: { me: Me; sessions: SessionInfo[]
         </div>
         <div className={styles.section}>
           <Sessions initial={sessions} />
+        </div>
+        <div className={styles.section}>
+          <ConnectedApps initial={apps} />
         </div>
       </div>
     </main>
@@ -314,6 +333,63 @@ function Sessions({ initial }: { initial: SessionInfo[] }) {
         </div>
       ) : (
         <p className={docs.note}>You&apos;re signed in only here.</p>
+      )}
+      {error ? <Alert>{error}</Alert> : null}
+    </section>
+  );
+}
+
+function ConnectedApps({ initial }: { initial: ConnectedApp[] }) {
+  const [apps, setApps] = useState(initial);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  async function disconnect(app: ConnectedApp) {
+    setBusy(app.id);
+    setError(null);
+    try {
+      await api(`/oauth/grants/${app.id}`, { method: "DELETE" });
+      setApps((list) => list.filter((a) => a.id !== app.id));
+    } catch (caught) {
+      setError(message(caught));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
+    <section className={`${docs.fieldset} ${styles.plain}`} aria-labelledby="apps-title">
+      <h2 id="apps-title" className={docs.sectionTitle}>
+        Connected AI apps
+      </h2>
+      <p className={docs.note}>
+        Apps like Claude that can read your quotes and invoices and create drafts. They never issue, send or
+        delete anything. Changing your password or signing out everywhere else disconnects them too.
+      </p>
+      {apps.length === 0 ? (
+        <p className={docs.note}>No app is connected.</p>
+      ) : (
+        <ul className={styles.sessions}>
+          {apps.map((app) => (
+            <li key={app.id} className={styles.session}>
+              <div>
+                <p className={styles.device}>{app.name}</p>
+                <p className={styles.meta}>
+                  Connected {when(app.createdAt)}
+                  {app.lastUsedAt ? ` · last used ${when(app.lastUsedAt)}` : " · not used yet"}
+                </p>
+              </div>
+              <Button
+                variant="quiet"
+                disabled={busy !== null}
+                aria-label={`Disconnect ${app.name}`}
+                onClick={() => void disconnect(app)}
+              >
+                {busy === app.id ? "Disconnecting…" : "Disconnect"}
+              </Button>
+            </li>
+          ))}
+        </ul>
       )}
       {error ? <Alert>{error}</Alert> : null}
     </section>

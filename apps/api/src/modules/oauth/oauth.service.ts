@@ -1,0 +1,314 @@
+import { Inject, Injectable } from "@nestjs/common";
+import { createHash, randomBytes } from "node:crypto";
+import { ENV } from "../../config/config.module.js";
+import { type Env } from "../../config/env.js";
+import { OAuthRepository } from "./oauth.repository.js";
+
+export const SCOPE = "nomos";
+const CODE_TTL_MS = 10 * 60_000;
+const ACCESS_TTL_S = 3600;
+const REFRESH_TTL_MS = 30 * 24 * 3600_000;
+const MAX_REDIRECT_URIS = 5;
+
+/** An OAuth error, answered as { error, error_description } with the status the spec gives it. */
+export class OAuthError extends Error {
+  constructor(
+    readonly code: string,
+    readonly description: string,
+    readonly status = 400,
+  ) {
+    super(description);
+  }
+}
+
+export interface TokenResponse {
+  access_token: string;
+  token_type: "Bearer";
+  expires_in: number;
+  refresh_token: string;
+  scope: string;
+}
+
+export interface AuthorizeRequest {
+  clientId: string;
+  redirectUri: string;
+  codeChallenge: string;
+  codeChallengeMethod: string;
+  state?: string;
+  resource?: string;
+}
+
+const hash = (token: string) => createHash("sha256").update(token).digest("hex");
+const newToken = (prefix: string) => `${prefix}_${randomBytes(32).toString("base64url")}`;
+
+/**
+ * Public URLs of the MCP connection. The web origin is the issuer: nginx sends /api/* to the API and the rest to
+ * the web app, so metadata at the root is served by the web app with these same values.
+ */
+export function oauthUrls(origin: string) {
+  return {
+    issuer: origin,
+    mcp: `${origin}/api/mcp`,
+    resourceMetadata: `${origin}/api/.well-known/oauth-protected-resource`,
+    authorize: `${origin}/oauth/authorize`,
+    token: `${origin}/api/oauth/token`,
+    register: `${origin}/api/oauth/register`,
+    revoke: `${origin}/api/oauth/revoke`,
+  };
+}
+
+export function authorizationServerMetadata(origin: string) {
+  const urls = oauthUrls(origin);
+  return {
+    issuer: urls.issuer,
+    authorization_endpoint: urls.authorize,
+    token_endpoint: urls.token,
+    registration_endpoint: urls.register,
+    revocation_endpoint: urls.revoke,
+    response_types_supported: ["code"],
+    grant_types_supported: ["authorization_code", "refresh_token"],
+    code_challenge_methods_supported: ["S256"],
+    token_endpoint_auth_methods_supported: ["none"],
+    revocation_endpoint_auth_methods_supported: ["none"],
+    scopes_supported: [SCOPE],
+  };
+}
+
+export function protectedResourceMetadata(origin: string) {
+  const urls = oauthUrls(origin);
+  return {
+    resource: urls.mcp,
+    authorization_servers: [urls.issuer],
+    scopes_supported: [SCOPE],
+    bearer_methods_supported: ["header"],
+    resource_name: "Nomos",
+  };
+}
+
+/**
+ * A redirect URI an app may register: https, or http on this machine only (desktop apps and local agents). Never
+ * a fragment, never credentials in the URL.
+ */
+export function acceptableRedirectUri(value: unknown): value is string {
+  if (typeof value !== "string" || value.length > 500) return false;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  if (url.hash || url.username || url.password) return false;
+  if (url.protocol === "https:") return true;
+  return url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+}
+
+/** Where Anthropic's apps send people back: the only apps the consent page calls verified. */
+const VERIFIED_HOSTS = new Set(["claude.ai", "claude.com"]);
+const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+/** How the consent page should present an app, from where it sends people back. */
+export function trustOf(redirectUri: string): "verified" | "local" | "unverified" {
+  const host = new URL(redirectUri).hostname;
+  if (VERIFIED_HOSTS.has(host)) return "verified";
+  return LOOPBACK.has(host) ? "local" : "unverified";
+}
+
+/** OAuth 2.1 for MCP clients: open registration, PKCE-only public clients, short access tokens, rotating refresh. */
+@Injectable()
+export class OAuthService {
+  constructor(
+    private readonly repository: OAuthRepository,
+    @Inject(ENV) private readonly env: Env,
+  ) {}
+
+  get urls() {
+    return oauthUrls(this.env.WEB_ORIGIN);
+  }
+
+  /** RFC 7591. The name is only ever displayed as text, on the consent page and in the connected-apps list. */
+  async register(body: Record<string, unknown>) {
+    const uris = body.redirect_uris;
+    if (
+      !Array.isArray(uris) ||
+      uris.length === 0 ||
+      uris.length > MAX_REDIRECT_URIS ||
+      !uris.every(acceptableRedirectUri)
+    ) {
+      throw new OAuthError(
+        "invalid_redirect_uri",
+        "redirect_uris must list 1 to 5 https URLs (or http on localhost)",
+      );
+    }
+    const method = body.token_endpoint_auth_method;
+    if (method !== undefined && method !== "none") {
+      throw new OAuthError(
+        "invalid_client_metadata",
+        "Only public clients (token_endpoint_auth_method none)",
+      );
+    }
+    const rawName = typeof body.client_name === "string" ? body.client_name : "";
+    // Control characters and surrounding spaces out, length capped: it is shown to the user as the app's name.
+    const name =
+      rawName
+        .replace(/\p{Cc}/gu, "")
+        .trim()
+        .slice(0, 80) || "An unnamed app";
+    // Registration is open, so a name proves nothing. Names people trust can't be borrowed: never "Nomos", and
+    // "Claude" only for an app that sends people back to Claude or to this computer (Claude Code and Claude
+    // Desktop's local proxy sign in through a loopback address: the code never leaves the user's machine).
+    const borrowsNomos = /nomos/i.test(name);
+    const borrowsClaude =
+      /claude|anthropic/i.test(name) && (uris as string[]).some((uri) => trustOf(uri) === "unverified");
+    if (borrowsNomos || borrowsClaude) {
+      throw new OAuthError("invalid_client_metadata", "This app name is reserved");
+    }
+    const clientId = newToken("nmo_client");
+    await this.repository.createClient(clientId, name, uris as string[]);
+    return {
+      client_id: clientId,
+      client_id_issued_at: Math.floor(Date.now() / 1000),
+      client_name: name,
+      redirect_uris: uris,
+      grant_types: ["authorization_code", "refresh_token"],
+      response_types: ["code"],
+      token_endpoint_auth_method: "none",
+      scope: SCOPE,
+    };
+  }
+
+  /** What the consent page shows. Null when the client or its redirect URI is unknown: nothing is shown then. */
+  async describe(
+    clientId: string,
+    redirectUri: string,
+  ): Promise<{ name: string; redirectHost: string; trust: ReturnType<typeof trustOf> } | null> {
+    const client = await this.repository.findClient(clientId);
+    if (!client || !client.redirectUris.includes(redirectUri)) return null;
+    return { name: client.name, redirectHost: new URL(redirectUri).host, trust: trustOf(redirectUri) };
+  }
+
+  /** The signed-in user said yes on the consent page: a single-use code, sent back to the app's redirect URI. */
+  async approve(userId: string, request: AuthorizeRequest): Promise<{ redirectTo: string }> {
+    const client = await this.repository.findClient(request.clientId);
+    if (!client || !client.redirectUris.includes(request.redirectUri)) {
+      throw new OAuthError("invalid_request", "Unknown app or redirect address");
+    }
+    if (request.codeChallengeMethod !== "S256" || !/^[A-Za-z0-9_-]{43,128}$/.test(request.codeChallenge)) {
+      throw new OAuthError("invalid_request", "PKCE with S256 is required");
+    }
+    this.checkResource(request.resource);
+    const grantId = await this.repository.grantFor(client.id, userId);
+    const code = newToken("nmo_code");
+    await this.repository.addToken(hash(code), grantId, "code", new Date(Date.now() + CODE_TTL_MS), {
+      redirectUri: request.redirectUri,
+      codeChallenge: request.codeChallenge,
+    });
+    return { redirectTo: this.redirect(request.redirectUri, { code, state: request.state }) };
+  }
+
+  /** Where "Deny" sends the user: the app learns the answer, and gets no code. */
+  async deny(
+    request: Pick<AuthorizeRequest, "clientId" | "redirectUri" | "state">,
+  ): Promise<{ redirectTo: string }> {
+    const client = await this.repository.findClient(request.clientId);
+    if (!client || !client.redirectUris.includes(request.redirectUri)) {
+      throw new OAuthError("invalid_request", "Unknown app or redirect address");
+    }
+    return {
+      redirectTo: this.redirect(request.redirectUri, { error: "access_denied", state: request.state }),
+    };
+  }
+
+  /** RFC 6749 token endpoint, form-encoded body. */
+  async token(body: Record<string, unknown>): Promise<TokenResponse> {
+    const field = (name: string) => (typeof body[name] === "string" ? (body[name] as string) : "");
+    const clientId = field("client_id");
+    switch (field("grant_type")) {
+      case "authorization_code": {
+        this.checkResource(field("resource") || undefined);
+        const spent = await this.repository.spend(hash(field("code")), "code");
+        if (spent === "replayed") throw new OAuthError("invalid_grant", "This code was already used");
+        if (!spent || spent.grantRevoked || spent.expiresAt < new Date() || spent.clientId !== clientId) {
+          throw new OAuthError("invalid_grant", "Unknown or expired code");
+        }
+        if (spent.redirectUri !== field("redirect_uri")) {
+          throw new OAuthError("invalid_grant", "redirect_uri does not match the authorization request");
+        }
+        const verifier = field("code_verifier");
+        const challenge = createHash("sha256").update(verifier).digest("base64url");
+        if (!/^[A-Za-z0-9._~-]{43,128}$/.test(verifier) || challenge !== spent.codeChallenge) {
+          throw new OAuthError("invalid_grant", "PKCE verification failed");
+        }
+        return this.issue(spent.grantId);
+      }
+      case "refresh_token": {
+        const spent = await this.repository.spend(hash(field("refresh_token")), "refresh");
+        if (spent === "replayed") {
+          throw new OAuthError(
+            "invalid_grant",
+            "This refresh token was already used: the connection was ended",
+          );
+        }
+        if (!spent || spent.grantRevoked || spent.expiresAt < new Date() || spent.clientId !== clientId) {
+          throw new OAuthError("invalid_grant", "Unknown or expired refresh token");
+        }
+        return this.issue(spent.grantId);
+      }
+      default:
+        throw new OAuthError("unsupported_grant_type", "Use authorization_code or refresh_token");
+    }
+  }
+
+  async revoke(token: string): Promise<void> {
+    if (token) await this.repository.revokeByToken(hash(token));
+  }
+
+  /** The user and grant behind a bearer token, or null. */
+  async verifyAccess(token: string): Promise<{ userId: string; grantId: string } | null> {
+    if (!token.startsWith("nmo_at_")) return null;
+    const found = await this.repository.findAccess(hash(token));
+    if (found) await this.repository.touchGrant(found.grantId);
+    return found;
+  }
+
+  connectedApps(userId: string) {
+    return this.repository.connectedApps(userId);
+  }
+
+  revokeGrant(userId: string, grantId: string) {
+    return this.repository.revokeGrant(userId, grantId);
+  }
+
+  private async issue(grantId: string): Promise<TokenResponse> {
+    const access = newToken("nmo_at");
+    const refresh = newToken("nmo_rt");
+    await this.repository.addToken(
+      hash(access),
+      grantId,
+      "access",
+      new Date(Date.now() + ACCESS_TTL_S * 1000),
+    );
+    await this.repository.addToken(hash(refresh), grantId, "refresh", new Date(Date.now() + REFRESH_TTL_MS));
+    return {
+      access_token: access,
+      token_type: "Bearer",
+      expires_in: ACCESS_TTL_S,
+      refresh_token: refresh,
+      scope: SCOPE,
+    };
+  }
+
+  /** RFC 8707: a token is only ever minted for this MCP server. */
+  private checkResource(resource: string | undefined): void {
+    if (resource !== undefined && resource.replace(/\/$/, "") !== this.urls.mcp) {
+      throw new OAuthError("invalid_target", "Tokens are only issued for this server's MCP endpoint");
+    }
+  }
+
+  private redirect(base: string, params: Record<string, string | undefined>): string {
+    const url = new URL(base);
+    for (const [key, value] of Object.entries(params))
+      if (value !== undefined) url.searchParams.set(key, value);
+    url.searchParams.set("iss", this.urls.issuer);
+    return url.toString();
+  }
+}

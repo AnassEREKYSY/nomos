@@ -238,6 +238,33 @@ payment and issuing a credit note should need an owner or an admin.
   job, because a full Redis stops BullMQ's schedule; when Redis refuses the cooldown write the email goes out anyway,
   and a failed send frees the cooldown for the next check.
 
+## Connecting AI apps (MCP)
+
+Claude and other agents connect through the Model Context Protocol at `/api/mcp` (Streamable HTTP, stateless).
+Every request carries a bearer token and gets a fresh server bound to that token's user.
+
+- **Sign-in:** OAuth 2.1, served by Nomos itself. Discovery documents at `/.well-known/oauth-authorization-server`
+  and `/.well-known/oauth-protected-resource` (served by the web app from the API, since nginx sends only `/api` to
+  the API). Open dynamic registration (RFC 7591), public clients only, PKCE S256 required, tokens bound to the MCP
+  endpoint (RFC 8707). Redirects must be https, or http on localhost.
+- **Consent:** `/oauth/authorize` in the web app. A signed-out visitor signs in and comes back to the same request;
+  sign-in only ever returns to that page. Unknown apps or unregistered redirects get an error page, never a redirect.
+  The page leads with where the app sends people back, not with the name it chose; apps that don't return to
+  claude.ai, claude.com or this computer are labelled "Unverified app". Names with "Nomos" are refused, and
+  "Claude" or "Anthropic" only for apps that return to Claude or to this computer (Claude Code signs in through a
+  loopback address).
+- **Tokens:** access tokens live 1 hour, refresh tokens 30 days and rotate on use. Codes and refresh tokens are
+  single use: a second use revokes the whole grant. Only SHA-256 hashes are stored.
+- **Ending a connection:** "Connected AI apps" on the profile page, the RFC 7009 revoke endpoint, or anything that
+  signs out other browsers (password change, reset, "Sign out everywhere else", "This wasn't me"). They all
+  go through one helper, so a new recovery path can't forget the apps.
+- **Tools:** read companies, the money overview, invoices, quotes, clients and products; create draft quotes and
+  draft invoices. Nothing issues, sends, deletes or records a payment: those stay in the app. Each call goes
+  through the same membership check and services as the web app, so row-level security and the rules apply.
+  Errors the agent sees are written for it; anything unexpected is logged and answered with a generic sentence.
+- **Limits:** 300 calls per connection per 10 minutes, 10 registrations per address per hour, 60 token requests per
+  address per minute. Apps nobody approved within a day are deleted by the daily purge, with expired tokens.
+
 ## Testing
 
 | Level              | Tool                     | What it proves                                                                                  | Status              |

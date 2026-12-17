@@ -9,5 +9,6 @@ import { OverviewService } from "./overview.service.js";
   imports: [AuthModule, CompaniesModule, DocumentsModule],
   controllers: [OverviewController],
   providers: [OverviewService],
+  exports: [OverviewService],
 })
 export class OverviewModule {}
