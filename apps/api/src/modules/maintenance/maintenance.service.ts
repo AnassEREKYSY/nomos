@@ -70,10 +70,16 @@ export class MaintenanceService {
       sql`SELECT * FROM purge_expired_auth()`,
     );
     const row = result.rows[0];
-    // MCP connections: expired codes and tokens, grants revoked over a day ago, and apps that registered but were
-    // never approved within a day (registration is open).
+    // MCP connections: expired codes and tokens, and apps that registered but were never approved within a day
+    // (registration is open).
     await this.database.db.execute(sql`DELETE FROM oauth_tokens WHERE expires_at < now()`);
-    await this.database.db.execute(sql`DELETE FROM oauth_grants WHERE revoked_at < now() - interval '1 day'`);
+    // Disconnected apps stay listed 30 days, with what they did; changes older than 90 days are dropped.
+    await this.database.db.execute(
+      sql`DELETE FROM oauth_grants WHERE revoked_at < now() - interval '30 days'`,
+    );
+    await this.database.db.execute(
+      sql`DELETE FROM mcp_activity WHERE created_at < now() - interval '90 days'`,
+    );
     await this.database.db.execute(
       sql`DELETE FROM oauth_clients c WHERE c.created_at < now() - interval '1 day'
           AND NOT EXISTS (SELECT 1 FROM oauth_grants g WHERE g.client_id = c.id)`,

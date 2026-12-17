@@ -45,7 +45,7 @@ export class McpController {
       return;
     }
 
-    const server = this.tools.server(caller.userId);
+    const server = this.tools.server(caller.userId, caller.grantId);
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,

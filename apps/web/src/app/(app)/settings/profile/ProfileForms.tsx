@@ -20,6 +20,9 @@ export interface ConnectedApp {
   name: string;
   createdAt: string;
   lastUsedAt: string | null;
+  /** Disconnected apps stay listed 30 days, so what they did stays visible. */
+  revokedAt: string | null;
+  activity: { id: string; tool: string; summary: string; path: string | null; at: string }[];
 }
 
 /** The signed-in person's own account: name, email, password, where they are signed in, and connected apps. */
@@ -349,7 +352,8 @@ function ConnectedApps({ initial }: { initial: ConnectedApp[] }) {
     setError(null);
     try {
       await api(`/oauth/grants/${app.id}`, { method: "DELETE" });
-      setApps((list) => list.filter((a) => a.id !== app.id));
+      const now = new Date().toISOString();
+      setApps((list) => list.map((a) => (a.id === app.id ? { ...a, revokedAt: now } : a)));
     } catch (caught) {
       setError(message(caught));
     } finally {
@@ -371,22 +375,42 @@ function ConnectedApps({ initial }: { initial: ConnectedApp[] }) {
       ) : (
         <ul className={styles.sessions}>
           {apps.map((app) => (
-            <li key={app.id} className={styles.session}>
-              <div>
-                <p className={styles.device}>{app.name}</p>
-                <p className={styles.meta}>
-                  Connected {when(app.createdAt)}
-                  {app.lastUsedAt ? ` · last used ${when(app.lastUsedAt)}` : " · not used yet"}
-                </p>
+            <li key={app.id} className={styles.app}>
+              <div className={styles.session}>
+                <div>
+                  <p className={styles.device}>
+                    {app.name}
+                    {app.revokedAt ? <span className={styles.off}>Disconnected</span> : null}
+                  </p>
+                  <p className={styles.meta}>
+                    {app.revokedAt
+                      ? `Disconnected ${when(app.revokedAt)}`
+                      : `Connected ${when(app.createdAt)}${app.lastUsedAt ? ` · last used ${when(app.lastUsedAt)}` : " · not used yet"}`}
+                  </p>
+                </div>
+                {app.revokedAt ? null : (
+                  <Button
+                    variant="quiet"
+                    disabled={busy !== null}
+                    aria-label={`Disconnect ${app.name}`}
+                    onClick={() => void disconnect(app)}
+                  >
+                    {busy === app.id ? "Disconnecting…" : "Disconnect"}
+                  </Button>
+                )}
               </div>
-              <Button
-                variant="quiet"
-                disabled={busy !== null}
-                aria-label={`Disconnect ${app.name}`}
-                onClick={() => void disconnect(app)}
-              >
-                {busy === app.id ? "Disconnecting…" : "Disconnect"}
-              </Button>
+              {app.activity.length > 0 ? (
+                <ul className={styles.activity} aria-label={`What ${app.name} changed`}>
+                  {app.activity.map((item) => (
+                    <li key={item.id}>
+                      <span className={styles.meta}>{when(item.at)}</span>{" "}
+                      {item.path ? <a href={item.path}>{item.summary}</a> : item.summary}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className={styles.meta}>No changes recorded.</p>
+              )}
             </li>
           ))}
         </ul>

@@ -58,3 +58,23 @@ export const oauthTokens = pgTable(
     check("oauth_tokens_kind_ck", sql`${t.kind} IN ('code', 'access', 'refresh')`),
   ],
 );
+
+/**
+ * What a connected app changed, shown to the user under "Connected AI apps". Only changes are recorded (drafts,
+ * clients, products), with a short sentence and the page to open: reads are not, so the log stays readable.
+ */
+export const mcpActivity = pgTable(
+  "mcp_activity",
+  {
+    id: id(),
+    grantId: uuid("grant_id")
+      .notNull()
+      .references(() => oauthGrants.id, { onDelete: "cascade" }),
+    tool: text("tool").notNull(),
+    summary: text("summary").notNull(),
+    /** A path in the web app, e.g. /quotes/<id>. */
+    path: text("path"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("mcp_activity_grant_idx").on(t.grantId, t.createdAt)],
+);

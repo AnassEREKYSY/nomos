@@ -101,3 +101,28 @@
   color: var(--muted);
   margin-top: 2px;
 }
+
+.app {
+  display: grid;
+  gap: 8px;
+  padding-bottom: 12px;
+}
+
+.activity {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 0 12px;
+  border-left: 2px solid var(--line, #e7e5e0);
+  display: grid;
+  gap: 6px;
+  font-size: 0.9rem;
+}
+
+.off {
+  margin-left: 8px;
+  font-size: 0.75rem;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--surface-2, #f1efe9);
+  color: var(--muted, #6b6860);
+}

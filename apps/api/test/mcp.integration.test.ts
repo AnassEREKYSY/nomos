@@ -373,6 +373,22 @@ describe.skipIf(!ownerUrl)("MCP connection (integration)", () => {
       notes: "IBAN FR76…",
     });
     expect(JSON.parse(renamed.text).total).toBe(1000);
+    // Each change is noted for the user, newest first, with the page to open.
+    const [listed] = (await web("GET", "/api/v1/oauth/grants", cookie)).json() as {
+      activity: { tool: string; summary: string; path: string | null }[];
+    }[];
+    expect(listed!.activity.map((item) => item.tool)).toEqual([
+      "update_draft_invoice",
+      "create_draft_invoice",
+      "update_draft_quote",
+      "create_draft_quote",
+      "create_product",
+      "create_client",
+    ]);
+    expect(listed!.activity[2]).toMatchObject({
+      summary: "Changed the draft quote for Atelier Rhône, now 1485,00 €",
+      path: `/quotes/${draft.id}`,
+    });
     // Once sent from the app, a quote can no longer be changed from an agent.
     const sent = await web("POST", `/api/v1/companies/${companyId}/quotes/${draft.id}/send`, cookie);
     expect(sent.statusCode).toBe(200);
@@ -464,6 +480,10 @@ describe.skipIf(!ownerUrl)("MCP connection (integration)", () => {
     expect(apps).toEqual([expect.objectContaining({ name: "Claude" })]);
     expect((await web("DELETE", `/api/v1/oauth/grants/${apps[0]!.id}`, cookie)).statusCode).toBe(204);
     expect((await mcp(one.access_token, "tools/list")).statusCode).toBe(401);
+    // Still listed, marked disconnected, so what it did stays visible.
+    const after = (await web("GET", "/api/v1/oauth/grants", cookie)).json() as { revokedAt: string | null }[];
+    expect(after).toHaveLength(1);
+    expect(after[0]!.revokedAt).not.toBeNull();
 
     const two = await connect(cookie);
     expect((await mcp(two.access_token, "tools/list")).statusCode).toBe(200);
