@@ -114,10 +114,28 @@ const text = (value: unknown) => ({
 });
 const failure = (message: string) => ({ content: [{ type: "text" as const, text: message }], isError: true });
 
+/** The names the agent sent, not the internal ones: unitPriceMinor → unit_price, addressCountryCode → country_code. */
+const ARGUMENT_NAMES: Record<string, string> = {
+  unitPriceMinor: "unit_price",
+  vatRateBp: "vat_rate",
+  discountBp: "discount",
+  addressLine1: "address_line1",
+  postalCode: "postal_code",
+  addressCountryCode: "country_code",
+  vatNumber: "vat_number",
+  noSiren: "no_siren",
+  clientId: "client_id",
+  validityDays: "validity_days",
+  paymentTermDays: "payment_term_days",
+  operationCategory: "operation_category",
+};
+const argumentPath = (path: PropertyKey[]) =>
+  path.map((part) => (typeof part === "string" ? (ARGUMENT_NAMES[part] ?? part) : String(part))).join(".");
+
 /** A refusal the agent can act on, without stack traces or internals. */
 function readable(error: unknown): string {
   if (error instanceof z.ZodError) {
-    return `Invalid input: ${error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`).join("; ")}`;
+    return `Invalid input: ${error.issues.map((issue) => `${argumentPath(issue.path)}: ${issue.message}`).join("; ")}`;
   }
   const response = (error as { getResponse?: () => unknown }).getResponse?.();
   const message = (response as { message?: unknown } | undefined)?.message;
@@ -560,7 +578,7 @@ export class McpTools {
       {
         title: "Change a draft quote",
         description:
-          "Changes a quote that is still a draft. Only what you pass changes; lines, when given, replace all the lines.",
+          "Changes a quote that is still a draft. Only what you pass changes; lines, when given, replace all the lines. To go back to the default validity, change it in the app.",
         inputSchema: {
           company_id: companyId,
           quote_id: z.string().uuid(),
