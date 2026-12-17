@@ -8,7 +8,7 @@ import { api, ApiError } from "@/lib/api";
 import { switchCompany } from "@/lib/switch-company";
 import styles from "./Sidebar.module.css";
 
-const MAIN = [
+const MAIN: { group: string; items: { href: string; label: string; badge?: string }[] }[] = [
   {
     group: "Get paid",
     items: [
@@ -27,6 +27,10 @@ const MAIN = [
       { href: "/settings/structure", label: "Business structure" },
       { href: "/settings/profile", label: "Your profile" },
     ],
+  },
+  {
+    group: "AI",
+    items: [{ href: "/connect-claude", label: "Connect to Claude", badge: "New" }],
   },
 ];
 
@@ -171,6 +175,7 @@ export function Sidebar({ company, companies }: { company: CompanySummary; compa
                 onClick={() => setOpen(false)}
               >
                 {item.label}
+                {item.badge ? <span className={styles.new}>{item.badge}</span> : null}
               </Link>
             ))}
           </div>
