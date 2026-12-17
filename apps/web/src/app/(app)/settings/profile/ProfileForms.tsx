@@ -22,7 +22,7 @@ export interface ConnectedApp {
   lastUsedAt: string | null;
   /** Disconnected apps stay listed 30 days, so what they did stays visible. */
   revokedAt: string | null;
-  activity: { tool: string; summary: string; path: string | null; at: string }[];
+  activity: { id: string; tool: string; summary: string; path: string | null; at: string }[];
 }
 
 /** The signed-in person's own account: name, email, password, where they are signed in, and connected apps. */
@@ -402,14 +402,14 @@ function ConnectedApps({ initial }: { initial: ConnectedApp[] }) {
               {app.activity.length > 0 ? (
                 <ul className={styles.activity} aria-label={`What ${app.name} changed`}>
                   {app.activity.map((item) => (
-                    <li key={`${item.at}-${item.tool}`}>
+                    <li key={item.id}>
                       <span className={styles.meta}>{when(item.at)}</span>{" "}
                       {item.path ? <a href={item.path}>{item.summary}</a> : item.summary}
                     </li>
                   ))}
                 </ul>
               ) : (
-                <p className={styles.meta}>No changes yet: it has only read your data.</p>
+                <p className={styles.meta}>No changes recorded.</p>
               )}
             </li>
           ))}
