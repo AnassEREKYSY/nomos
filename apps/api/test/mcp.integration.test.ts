@@ -187,6 +187,12 @@ describe.skipIf(!ownerUrl)("MCP connection (integration)", () => {
       "CʟAUDE", // small-capital L
       "Clɑude", // Latin alpha
       "Nomos Sync",
+      "Official.Nomos",
+      "Pay-Nomos",
+      "Get N o m o s",
+      "Nomo s Sync",
+      "Nօmօs", // Armenian o
+      "Ꮯlaude", // Cherokee C
     ]) {
       expect((await register(["https://evil.example/cb"], name)).statusCode, name).toBe(400);
     }
