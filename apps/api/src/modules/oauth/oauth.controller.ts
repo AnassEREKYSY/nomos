@@ -112,13 +112,7 @@ export class OAuthAccountController {
     @Param("clientId") clientId: string,
     @Query("redirect_uri") redirectUri = "",
   ) {
-    // Looking up an app by its metadata URL makes Nomos fetch that URL: capped per user.
-    if (isMetadataUrl(clientId) && (await this.cache.count(`cimd:${request.user.id}`, 600)) > 30) {
-      throw new HttpException(
-        { statusCode: 429, message: "Too many app lookups. Wait a few minutes and try again." },
-        HttpStatus.TOO_MANY_REQUESTS,
-      );
-    }
+    await this.capLookups(request.user.id, clientId);
     const client = await this.oauth.describe(clientId, redirectUri);
     if (!client) throw new NotFoundException("This app is unknown, or its address does not match");
     return client;
@@ -130,9 +124,20 @@ export class OAuthAccountController {
     @Body(new ZodValidationPipe(authorizeSchema)) body: z.infer<typeof authorizeSchema>,
     @Res() reply: FastifyReply,
   ): Promise<void> {
+    await this.capLookups(request.user.id, body.clientId);
     await answer(reply, () =>
       body.decision === "allow" ? this.oauth.approve(request.user.id, body) : this.oauth.deny(body),
     );
+  }
+
+  /** Looking up an app by its metadata URL can make Nomos fetch that URL: capped per user, on every route. */
+  private async capLookups(userId: string, clientId: string): Promise<void> {
+    if (isMetadataUrl(clientId) && (await this.cache.count(`cimd:${userId}`, 600)) > 30) {
+      throw new HttpException(
+        { statusCode: 429, message: "Too many app lookups. Wait a few minutes and try again." },
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
   }
 
   @Get("grants")

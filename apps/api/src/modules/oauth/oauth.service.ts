@@ -334,6 +334,7 @@ export class OAuthService {
     if (stored && age < 24 * 3600_000) return stored;
     // A document that just failed isn't fetched again for a minute: consent pages don't each wait 5 seconds.
     const failed = this.failures.get(clientId);
+    if (failed && failed.until <= Date.now()) this.failures.delete(clientId);
     let outcome: Awaited<ReturnType<OAuthService["refresh"]>>;
     if (failed && failed.until > Date.now()) {
       outcome = failed.outcome;
@@ -346,6 +347,8 @@ export class OAuthService {
       }
       outcome = await pending;
       if (outcome === "unreachable" || outcome === "refused") {
+        // Keys are URLs people choose: the map never grows past a bound.
+        if (this.failures.size >= 1_000) this.failures.clear();
         this.failures.set(clientId, { outcome, until: Date.now() + 60_000 });
       }
     }
@@ -368,7 +371,11 @@ export class OAuthService {
       const reason = (error as Error).message;
       Logger.warn(`Client metadata not fetched for ${new URL(clientId).host}: ${reason}`, "OAuth");
       // The server answered and the answer was wrong: that is a refusal, not an outage.
-      return /answered|does not match|invalid|too large|only public|JSON|non-public|not a metadata/i.test(reason)
+      // A server error or "too many requests" is an outage, not an answer.
+      if (/answered (5\d\d|429)/.test(reason)) return "unreachable";
+      return /answered|does not match|invalid|too large|only public|JSON|non-public|not a metadata/i.test(
+        reason,
+      )
         ? "refused"
         : "unreachable";
     }
