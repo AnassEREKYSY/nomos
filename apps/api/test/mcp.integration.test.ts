@@ -177,8 +177,22 @@ describe.skipIf(!ownerUrl)("MCP connection (integration)", () => {
     expect((await register([REDIRECT], "Nomos sync")).statusCode).toBe(400);
     expect((await register([REDIRECT], "Claude")).statusCode).toBe(201);
     // Look-alikes: a digit, a Cyrillic letter, full-width letters, dots.
-    for (const name of ["C1aude", "Clаude", "Ｃｌａｕｄｅ", "N.0.m.o.s"]) {
-      expect((await register(["https://evil.example/cb"], name)).statusCode).toBe(400);
+    for (const name of [
+      "C1aude",
+      "Clаude", // Cyrillic a
+      "Ｃｌａｕｄｅ", // full width
+      "N.0.m.o.s",
+      "ΝOMOS", // Greek capital Nu
+      "NОМОЅ", // Cyrillic capitals
+      "CʟAUDE", // small-capital L
+      "Clɑude", // Latin alpha
+      "Nomos Sync",
+    ]) {
+      expect((await register(["https://evil.example/cb"], name)).statusCode, name).toBe(400);
+    }
+    // Real names that merely contain the letters stay possible.
+    for (const name of ["Autónomos Factura", "Gastronomos", "Uno Mostrador"]) {
+      expect((await register(["https://ok.example/cb"], name)).statusCode, name).toBe(201);
     }
     expect((await register(["http://localhost:33418/callback"], "Claude Code")).statusCode).toBe(201);
     const { cookie } = await signUp();
