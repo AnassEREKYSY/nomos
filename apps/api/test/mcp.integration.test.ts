@@ -220,9 +220,10 @@ describe.skipIf(!ownerUrl)("MCP connection (integration)", () => {
   it("trusts Claude's own published metadata documents, and only those", async () => {
     const oauth = app.get(OAuthService);
     const docs: Record<string, { name: string; redirectUris: string[] }> = {
+      // As Claude Code publishes it: loopback addresses without a port; it listens on a random one.
       "https://claude.ai/oauth/claude-code-client-metadata": {
         name: "Claude Code",
-        redirectUris: ["http://localhost:5555/callback"],
+        redirectUris: ["http://localhost/callback", "http://127.0.0.1/callback"],
       },
       "https://evil.example/meta.json": { name: "Claude", redirectUris: ["https://evil.example/cb"] },
       "https://bad.example/meta.json": { name: "Tool", redirectUris: ["http://bad.example/cb"] },
@@ -277,16 +278,18 @@ describe.skipIf(!ownerUrl)("MCP connection (integration)", () => {
     const { verifier, challenge } = pkce();
     const approved = await web("POST", "/api/v1/oauth/authorize", cookie, {
       clientId: "https://claude.ai/oauth/claude-code-client-metadata",
-      redirectUri: "http://localhost:5555/callback",
+      redirectUri: "http://127.0.0.1:61000/callback",
       codeChallenge: challenge,
       codeChallengeMethod: "S256",
       decision: "allow",
     });
-    const code = new URL(approved.json().redirectTo).searchParams.get("code") as string;
+    const back = new URL(approved.json().redirectTo);
+    expect(back.origin).toBe("http://127.0.0.1:61000");
+    const code = back.searchParams.get("code") as string;
     const tokens = await form("/api/oauth/token", {
       grant_type: "authorization_code",
       code,
-      redirect_uri: "http://localhost:5555/callback",
+      redirect_uri: "http://127.0.0.1:61000/callback",
       client_id: "https://claude.ai/oauth/claude-code-client-metadata",
       code_verifier: verifier,
     });

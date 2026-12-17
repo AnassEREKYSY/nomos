@@ -253,6 +253,9 @@ Every request carries a bearer token and gets a fresh server bound to that token
   or claude.com is not enough to be verified: only the exact documents Anthropic publishes are (Claude Code's
   today), since claude.ai also serves content its users publish. One fetch per document at a time, refreshed daily;
   a document that can't be refreshed keeps working for a week from its last good copy.
+- **Redirects:** must match a registered one exactly, except loopback (`http://localhost`, `127.0.0.1`, `[::1]`),
+  which matches on any port with the same path (RFC 8252): Claude Code publishes its address without a port and
+  listens on a random one.
 - **Consent:** `/oauth/authorize` in the web app. A signed-out visitor signs in and comes back to the same request;
   sign-in only ever returns to that page. Unknown apps or unregistered redirects get an error page, never a redirect.
   The page leads with where the app sends people back, not with the name it chose; apps that don't return to

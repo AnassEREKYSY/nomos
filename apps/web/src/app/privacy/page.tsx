@@ -101,8 +101,9 @@ export default function PrivacyPage() {
           </li>
           <li>Your other data stays until you delete it or ask us to.</li>
           <li>
-            Daily backups keep a copy of everything for 30 days, so deleted data disappears from them after
-            that.
+            Backups (a copy made before each update of Nomos, and a daily copy when turned on) are kept for a
+            limited time and replaced by newer ones: the last 14 update copies and 30 days of daily copies.
+            Deleted data stays in a backup until that backup is replaced.
           </li>
         </ul>
 

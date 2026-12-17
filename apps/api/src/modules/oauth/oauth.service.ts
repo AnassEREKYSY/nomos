@@ -280,6 +280,34 @@ export function reservedName(name: string, redirectUris: string[], clientId = ""
   );
 }
 
+/**
+ * Whether a requested redirect is one the app registered. Exact, except for apps on this computer: a loopback
+ * address matches on any port (RFC 8252), since a native app like Claude Code listens on a random free port and
+ * publishes its address without one. Scheme, host, path and query must still match.
+ */
+export function redirectMatches(registered: string, requested: string): boolean {
+  if (registered === requested) return true;
+  let a: URL;
+  let b: URL;
+  try {
+    a = new URL(registered);
+    b = new URL(requested);
+  } catch {
+    return false;
+  }
+  return (
+    a.protocol === "http:" &&
+    b.protocol === "http:" &&
+    LOOPBACK.has(a.hostname) &&
+    a.hostname === b.hostname &&
+    a.pathname === b.pathname &&
+    a.search === b.search &&
+    !b.hash &&
+    !b.username &&
+    !b.password
+  );
+}
+
 /** OAuth 2.1 for MCP clients: open registration, PKCE-only public clients, short access tokens, rotating refresh. */
 @Injectable()
 export class OAuthService {
@@ -304,39 +332,60 @@ export class OAuthService {
     const stored = await this.repository.findClient(clientId);
     const age = stored ? Date.now() - stored.createdAt.getTime() : Infinity;
     if (stored && age < 24 * 3600_000) return stored;
-    // One fetch at a time per document, however many consent pages ask for it at once.
-    let pending = this.fetching.get(clientId);
-    if (!pending) {
-      pending = this.refresh(clientId).finally(() => this.fetching.delete(clientId));
-      this.fetching.set(clientId, pending);
+    // A document that just failed isn't fetched again for a minute: consent pages don't each wait 5 seconds.
+    const failed = this.failures.get(clientId);
+    let outcome: Awaited<ReturnType<OAuthService["refresh"]>>;
+    if (failed && failed.until > Date.now()) {
+      outcome = failed.outcome;
+    } else {
+      // One fetch at a time per document, however many consent pages ask for it at once.
+      let pending = this.fetching.get(clientId);
+      if (!pending) {
+        pending = this.refresh(clientId).finally(() => this.fetching.delete(clientId));
+        this.fetching.set(clientId, pending);
+      }
+      outcome = await pending;
+      if (outcome === "unreachable" || outcome === "refused") {
+        this.failures.set(clientId, { outcome, until: Date.now() + 60_000 });
+      }
     }
-    const fresh = await pending;
-    // A document that can't be fetched right now: the copy known from the last week keeps a working app working.
-    if (!fresh && stored && age < 7 * 24 * 3600_000) return stored;
-    return fresh;
+    if (outcome !== "unreachable" && outcome !== "refused") return outcome;
+    // Unreachable for now (network, timeout): the copy known from the last week keeps a working app working. A
+    // document that answered but was refused (withdrawn, broken) gets no grace.
+    if (outcome === "unreachable" && stored && age < 7 * 24 * 3600_000) return stored;
+    return null;
   }
 
-  private readonly fetching = new Map<string, Promise<ClientRow | null>>();
+  private readonly fetching = new Map<string, Promise<ClientRow | "unreachable" | "refused">>();
+  private readonly failures = new Map<string, { outcome: "unreachable" | "refused"; until: number }>();
 
-  /** Fetches a document and stores it. Null when it can't be fetched or breaks a rule: never trusted then. */
-  private async refresh(clientId: string): Promise<ClientRow | null> {
+  /** Fetches a document and stores it. "refused" when it answered but breaks a rule, "unreachable" otherwise. */
+  private async refresh(clientId: string): Promise<ClientRow | "unreachable" | "refused"> {
+    let doc: ClientMetadata;
     try {
-      const doc = await this.metadataFetcher(clientId);
-      if (!doc.redirectUris.every(acceptableRedirectUri)) throw new Error("redirect_uris break the rules");
-      // The same name rules as registration. A name that breaks them is not shown at all: even the document's own
-      // host could mislead (claude.ai serves content its users publish).
-      const name = reservedName(doc.name, doc.redirectUris, clientId)
-        ? "An unnamed app"
-        : cleanName(doc.name) || "An unnamed app";
-      await this.repository.saveMetadataClient(clientId, name, doc.redirectUris);
-      return this.repository.findClient(clientId);
+      doc = await this.metadataFetcher(clientId);
     } catch (error) {
+      const reason = (error as Error).message;
+      Logger.warn(`Client metadata not fetched for ${new URL(clientId).host}: ${reason}`, "OAuth");
+      // The server answered and the answer was wrong: that is a refusal, not an outage.
+      return /answered|does not match|invalid|too large|only public|JSON|non-public|not a metadata/i.test(reason)
+        ? "refused"
+        : "unreachable";
+    }
+    if (!doc.redirectUris.every(acceptableRedirectUri)) {
       Logger.warn(
-        `Client metadata refused for ${new URL(clientId).host}: ${(error as Error).message}`,
+        `Client metadata refused for ${new URL(clientId).host}: redirect_uris break the rules`,
         "OAuth",
       );
-      return null;
+      return "refused";
     }
+    // The same name rules as registration. A name that breaks them is not shown at all: even the document's own
+    // host could mislead (claude.ai serves content its users publish).
+    const name = reservedName(doc.name, doc.redirectUris, clientId)
+      ? "An unnamed app"
+      : cleanName(doc.name) || "An unnamed app";
+    await this.repository.saveMetadataClient(clientId, name, doc.redirectUris);
+    return (await this.repository.findClient(clientId)) ?? "refused";
   }
 
   /** RFC 7591. The name is only ever displayed as text, on the consent page and in the connected-apps list. */
@@ -387,7 +436,7 @@ export class OAuthService {
     redirectUri: string,
   ): Promise<{ name: string; redirectHost: string; trust: ReturnType<typeof trustOf> } | null> {
     const client = await this.client(clientId);
-    if (!client || !client.redirectUris.includes(redirectUri)) return null;
+    if (!client || !client.redirectUris.some((uri) => redirectMatches(uri, redirectUri))) return null;
     return {
       name: client.name,
       redirectHost: new URL(redirectUri).host,
@@ -398,7 +447,7 @@ export class OAuthService {
   /** The signed-in user said yes on the consent page: a single-use code, sent back to the app's redirect URI. */
   async approve(userId: string, request: AuthorizeRequest): Promise<{ redirectTo: string }> {
     const client = await this.client(request.clientId);
-    if (!client || !client.redirectUris.includes(request.redirectUri)) {
+    if (!client || !client.redirectUris.some((uri) => redirectMatches(uri, request.redirectUri))) {
       throw new OAuthError("invalid_request", "Unknown app or redirect address");
     }
     if (request.codeChallengeMethod !== "S256" || !/^[A-Za-z0-9_-]{43,128}$/.test(request.codeChallenge)) {
@@ -419,7 +468,7 @@ export class OAuthService {
     request: Pick<AuthorizeRequest, "clientId" | "redirectUri" | "state">,
   ): Promise<{ redirectTo: string }> {
     const client = await this.client(request.clientId);
-    if (!client || !client.redirectUris.includes(request.redirectUri)) {
+    if (!client || !client.redirectUris.some((uri) => redirectMatches(uri, request.redirectUri))) {
       throw new OAuthError("invalid_request", "Unknown app or redirect address");
     }
     return {
