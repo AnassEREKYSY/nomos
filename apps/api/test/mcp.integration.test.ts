@@ -8,6 +8,7 @@ import { createApp } from "../src/app.factory.js";
 import { createDatabase } from "../src/database/client.js";
 import { runMigrations } from "../src/database/migrate.js";
 import { seedReferenceData } from "../src/database/seed/seed.js";
+import { validSiren } from "./sirens.js";
 
 /** The MCP connection end to end: registration, consent, tokens, tools, refresh, replay and revocation. */
 const ownerUrl = process.env.DATABASE_MIGRATION_URL;
@@ -36,7 +37,7 @@ describe.skipIf(!ownerUrl)("MCP connection (integration)", () => {
     return { cookie: `nomos_session=${match[1]}`, userId: res.json().user.id as string };
   }
 
-  const web = (method: "GET" | "POST" | "DELETE", url: string, cookie: string, payload?: object) =>
+  const web = (method: "GET" | "POST" | "PUT" | "DELETE", url: string, cookie: string, payload?: object) =>
     app.inject({ method, url, headers: { origin: ORIGIN, cookie }, ...(payload ? { payload } : {}) });
 
   const form = (url: string, fields: Record<string, string>) =>
@@ -175,6 +176,30 @@ describe.skipIf(!ownerUrl)("MCP connection (integration)", () => {
     expect((await register(["https://evil.example/cb"], "Claude")).statusCode).toBe(400);
     expect((await register([REDIRECT], "Nomos sync")).statusCode).toBe(400);
     expect((await register([REDIRECT], "Claude")).statusCode).toBe(201);
+    // Look-alikes: a digit, a Cyrillic letter, full-width letters, dots.
+    for (const name of [
+      "C1aude",
+      "Clаude", // Cyrillic a
+      "Ｃｌａｕｄｅ", // full width
+      "N.0.m.o.s",
+      "ΝOMOS", // Greek capital Nu
+      "NОМОЅ", // Cyrillic capitals
+      "CʟAUDE", // small-capital L
+      "Clɑude", // Latin alpha
+      "Nomos Sync",
+      "Official.Nomos",
+      "Pay-Nomos",
+      "Get N o m o s",
+      "Nomo s Sync",
+      "Nօmօs", // Armenian o
+      "Ꮯlaude", // Cherokee C
+    ]) {
+      expect((await register(["https://evil.example/cb"], name)).statusCode, name).toBe(400);
+    }
+    // Real names that merely contain the letters stay possible.
+    for (const name of ["Autónomos Factura", "Gastronomos", "Uno Mostrador"]) {
+      expect((await register(["https://ok.example/cb"], name)).statusCode, name).toBe(201);
+    }
     expect((await register(["http://localhost:33418/callback"], "Claude Code")).statusCode).toBe(201);
     const { cookie } = await signUp();
     const redirect = "https://agent.example/cb";
@@ -246,8 +271,10 @@ describe.skipIf(!ownerUrl)("MCP connection (integration)", () => {
 
     const tools = (await mcp(access_token, "tools/list")).json().result.tools as { name: string }[];
     expect(tools.map((tool) => tool.name).sort()).toEqual([
+      "create_client",
       "create_draft_invoice",
       "create_draft_quote",
+      "create_product",
       "get_invoice",
       "get_overview",
       "get_quote",
@@ -256,6 +283,8 @@ describe.skipIf(!ownerUrl)("MCP connection (integration)", () => {
       "list_products",
       "list_quotes",
       "search_clients",
+      "update_draft_invoice",
+      "update_draft_quote",
     ]);
     expect(tools.some((tool) => /issue|send|delete|pay/.test(tool.name))).toBe(false);
 
@@ -282,6 +311,73 @@ describe.skipIf(!ownerUrl)("MCP connection (integration)", () => {
     const listed = JSON.parse((await call(access_token, "list_invoices", { status: ["draft"] })).text);
     expect(listed).toHaveLength(1);
     expect(listed[0].number).toBeNull();
+  });
+
+  it("adds clients and products, and changes drafts only", async () => {
+    const { cookie } = await signUp();
+    const company = await web("POST", "/api/v1/companies", cookie, {
+      countryCode: "FR",
+      legalFormCode: "micro",
+      legalName: "Tools Studio",
+      identifiers: { siren: validSiren(Date.now() + 7) },
+      addressLine1: "1 rue de la Paix",
+      postalCode: "69001",
+      city: "Lyon",
+    });
+    const companyId = company.json().id as string;
+    await web("PUT", `/api/v1/companies/${companyId}/structure/activity`, cookie, { activity: "services" });
+    const { access_token: token } = await connect(cookie);
+
+    const business = await call(token, "create_client", {
+      kind: "business",
+      name: "Atelier Rhône",
+      siren: validSiren(Date.now()),
+      address_line1: "8 quai Augagneur",
+      postal_code: "69003",
+      city: "Lyon",
+    });
+    expect(business.error).toBe(false);
+    const clientId = JSON.parse(business.text).id as string;
+    const product = await call(token, "create_product", { name: "Journée", unit: "jour", unit_price: 550 });
+    expect(JSON.parse(product.text)).toMatchObject({ name: "Journée", unit_price: 550 });
+
+    const draft = JSON.parse(
+      (
+        await call(token, "create_draft_quote", {
+          client_id: clientId,
+          lines: [{ description: "Journée", quantity: 2, unit: "jour", unit_price: 550 }],
+          notes: "Merci",
+        })
+      ).text,
+    );
+    const changed = await call(token, "update_draft_quote", {
+      quote_id: draft.id,
+      lines: [{ description: "Journée", quantity: 3, unit: "jour", unit_price: 550, discount: 10 }],
+    });
+    expect(JSON.parse(changed.text).total).toBe(1485);
+    const kept = JSON.parse((await call(token, "get_quote", { quote_id: draft.id })).text);
+    expect(kept.notes).toBe("Merci");
+    expect(kept.lines).toHaveLength(1);
+
+    const invoice = JSON.parse(
+      (
+        await call(token, "create_draft_invoice", {
+          client_id: clientId,
+          lines: [{ description: "Site", quantity: 1, unit_price: 1000 }],
+          operation_category: "services",
+        })
+      ).text,
+    );
+    const renamed = await call(token, "update_draft_invoice", {
+      invoice_id: invoice.id,
+      notes: "IBAN FR76…",
+    });
+    expect(JSON.parse(renamed.text).total).toBe(1000);
+    // Once sent from the app, a quote can no longer be changed from an agent.
+    const sent = await web("POST", `/api/v1/companies/${companyId}/quotes/${draft.id}/send`, cookie);
+    expect(sent.statusCode).toBe(200);
+    const late = await call(token, "update_draft_quote", { quote_id: draft.id, notes: "x" });
+    expect(late).toEqual({ error: true, text: "Only a draft quote can be changed" });
   });
 
   it("never reaches another user's company, and hides internal errors", async () => {

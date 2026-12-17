@@ -1,6 +1,10 @@
 import { Inject, Injectable, Logger } from "@nestjs/common";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
+  clientKinds,
+  createClientSchema,
+  createProductSchema,
+  type DocumentLine,
   type DocumentSummary,
   invoiceDraftSchema,
   invoiceListQuerySchema,
@@ -58,6 +62,7 @@ const lineSchema = z.object({
     .max(100)
     .optional()
     .describe("VAT rate in percent, e.g. 20. Omit when not liable."),
+  discount: z.number().min(0).max(100).optional().describe("Discount on this line, in percent"),
 });
 
 const euros = (minor: number) => Math.round(minor) / 100;
@@ -84,6 +89,19 @@ function toLines(lines: z.infer<typeof lineSchema>[]) {
     unit: line.unit ?? null,
     unitPriceMinor: Math.round(line.unit_price * 100),
     vatRateBp: Math.round((line.vat_rate ?? 0) * 100),
+    discountBp: Math.round((line.discount ?? 0) * 100),
+  }));
+}
+
+/** A saved line, back to what a draft update takes: an update that doesn't touch the lines keeps them exactly. */
+function keepLines(lines: DocumentLine[]) {
+  return lines.map((line) => ({
+    description: line.description,
+    quantity: line.quantity,
+    unit: line.unit,
+    unitPriceMinor: line.unitPriceMinor,
+    discountBp: line.discountBp,
+    vatRateBp: line.vatRateBp,
   }));
 }
 
@@ -95,10 +113,28 @@ const text = (value: unknown) => ({
 });
 const failure = (message: string) => ({ content: [{ type: "text" as const, text: message }], isError: true });
 
+/** The names the agent sent, not the internal ones: unitPriceMinor → unit_price, addressCountryCode → country_code. */
+const ARGUMENT_NAMES: Record<string, string> = {
+  unitPriceMinor: "unit_price",
+  vatRateBp: "vat_rate",
+  discountBp: "discount",
+  addressLine1: "address_line1",
+  postalCode: "postal_code",
+  addressCountryCode: "country_code",
+  vatNumber: "vat_number",
+  noSiren: "no_siren",
+  clientId: "client_id",
+  validityDays: "validity_days",
+  paymentTermDays: "payment_term_days",
+  operationCategory: "operation_category",
+};
+const argumentPath = (path: PropertyKey[]) =>
+  path.map((part) => (typeof part === "string" ? (ARGUMENT_NAMES[part] ?? part) : String(part))).join(".");
+
 /** A refusal the agent can act on, without stack traces or internals. */
 function readable(error: unknown): string {
   if (error instanceof z.ZodError) {
-    return `Invalid input: ${error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`).join("; ")}`;
+    return `Invalid input: ${error.issues.map((issue) => `${argumentPath(issue.path)}: ${issue.message}`).join("; ")}`;
   }
   const response = (error as { getResponse?: () => unknown }).getResponse?.();
   const message = (response as { message?: unknown } | undefined)?.message;
@@ -412,6 +448,192 @@ export class McpTools {
             total: euros(invoice.totalMinor),
             link: link(`/invoices/${invoice.id}`),
           };
+        },
+      ),
+    );
+
+    server.registerTool(
+      "create_client",
+      {
+        title: "Add a client",
+        description:
+          "Adds a client. A French business needs its 9-digit SIREN, or no_siren for one that has none (some associations).",
+        inputSchema: {
+          company_id: companyId,
+          kind: z.enum(clientKinds).describe("business or individual"),
+          name: z.string().min(1).max(200),
+          email: z.string().max(200).optional(),
+          phone: z.string().max(40).optional(),
+          address_line1: z.string().max(200).optional(),
+          postal_code: z.string().max(20).optional(),
+          city: z.string().max(100).optional(),
+          country_code: z.string().length(2).optional().describe("2 letters, e.g. FR"),
+          siren: z.string().optional(),
+          no_siren: z.boolean().optional(),
+          vat_number: z.string().max(32).optional(),
+        },
+        annotations: DRAFT,
+      },
+      run(
+        async (args: {
+          company_id?: string;
+          kind: (typeof clientKinds)[number];
+          name: string;
+          email?: string;
+          phone?: string;
+          address_line1?: string;
+          postal_code?: string;
+          city?: string;
+          country_code?: string;
+          siren?: string;
+          no_siren?: boolean;
+          vat_number?: string;
+        }) => {
+          const input = createClientSchema.parse({
+            kind: args.kind,
+            name: args.name,
+            email: args.email,
+            phone: args.phone,
+            addressLine1: args.address_line1,
+            postalCode: args.postal_code,
+            city: args.city,
+            addressCountryCode: args.country_code,
+            siren: args.siren,
+            noSiren: args.no_siren,
+            vatNumber: args.vat_number,
+          });
+          const client = await this.clients.create(await scope(args.company_id), input);
+          return { id: client.id, name: client.name, kind: client.kind, link: link(`/clients/${client.id}`) };
+        },
+      ),
+    );
+
+    server.registerTool(
+      "create_product",
+      {
+        title: "Add a product or service",
+        description:
+          "Saves a product or service with its price (euros, before VAT) to reuse on quotes and invoices.",
+        inputSchema: {
+          company_id: companyId,
+          name: z.string().min(1).max(200),
+          unit: z.string().max(30).optional().describe("e.g. jour, heure, forfait"),
+          unit_price: z.number().min(0).describe("Before VAT, in euros"),
+          vat_rate: z.number().min(0).max(100).optional().describe("In percent, e.g. 20"),
+          description: z.string().max(2000).optional(),
+        },
+        annotations: DRAFT,
+      },
+      run(
+        async (args: {
+          company_id?: string;
+          name: string;
+          unit?: string;
+          unit_price: number;
+          vat_rate?: number;
+          description?: string;
+        }) => {
+          const input = createProductSchema.parse({
+            name: args.name,
+            unit: args.unit,
+            description: args.description,
+            unitPriceMinor: Math.round(args.unit_price * 100),
+            vatRateBp: Math.round((args.vat_rate ?? 0) * 100),
+          });
+          const product = await this.products.create(await scope(args.company_id), input);
+          return { id: product.id, name: product.name, unit_price: euros(product.unitPriceMinor) };
+        },
+      ),
+    );
+
+    server.registerTool(
+      "update_draft_quote",
+      {
+        title: "Change a draft quote",
+        description:
+          "Changes a quote that is still a draft. Only what you pass changes; lines, when given, replace all the lines. To go back to the default validity, change it in the app.",
+        inputSchema: {
+          company_id: companyId,
+          quote_id: z.string().uuid(),
+          client_id: z.string().uuid().optional(),
+          lines: z.array(lineSchema).min(1).max(50).optional(),
+          validity_days: z.number().int().min(1).max(365).optional(),
+          notes: z.string().max(2000).optional(),
+        },
+        annotations: DRAFT,
+      },
+      run(
+        async (args: {
+          company_id?: string;
+          quote_id: string;
+          client_id?: string;
+          lines?: z.infer<typeof lineSchema>[];
+          validity_days?: number;
+          notes?: string;
+        }) => {
+          const where = await scope(args.company_id);
+          const current = await this.quotes.get(where, args.quote_id);
+          if (current.status !== "draft") throw new ToolError("Only a draft quote can be changed");
+          const input = quoteDraftSchema.parse({
+            clientId: args.client_id ?? current.clientId,
+            validityDays: args.validity_days ?? current.validityDays,
+            notes: args.notes ?? current.notes,
+            terms: current.terms,
+            lines: args.lines ? toLines(args.lines) : keepLines(current.lines),
+          });
+          // The version read above: a change made in the app meanwhile is never silently overwritten.
+          const quote = await this.quotes.updateDraft(where, args.quote_id, input, String(current.version));
+          return { id: quote.id, total: euros(quote.totalMinor), link: link(`/quotes/${quote.id}`) };
+        },
+      ),
+    );
+
+    server.registerTool(
+      "update_draft_invoice",
+      {
+        title: "Change a draft invoice",
+        description:
+          "Changes an invoice that is still a draft. Only what you pass changes; lines, when given, replace all the lines. A deposit invoice's lines come from its quote and can't be changed.",
+        inputSchema: {
+          company_id: companyId,
+          invoice_id: z.string().uuid(),
+          client_id: z.string().uuid().optional(),
+          lines: z.array(lineSchema).min(1).max(50).optional(),
+          operation_category: z.enum(operationCategories).optional(),
+          payment_term_days: z.number().int().min(0).max(365).optional(),
+          notes: z.string().max(2000).optional(),
+        },
+        annotations: DRAFT,
+      },
+      run(
+        async (args: {
+          company_id?: string;
+          invoice_id: string;
+          client_id?: string;
+          lines?: z.infer<typeof lineSchema>[];
+          operation_category?: (typeof operationCategories)[number];
+          payment_term_days?: number;
+          notes?: string;
+        }) => {
+          const where = await scope(args.company_id);
+          const current = await this.invoices.get(where, args.invoice_id);
+          if (current.status !== "draft") throw new ToolError("Only a draft invoice can be changed");
+          const input = invoiceDraftSchema.parse({
+            clientId: args.client_id ?? current.clientId,
+            paymentTermDays: args.payment_term_days ?? current.paymentTermDays,
+            serviceDate: current.serviceDate,
+            operationCategory: args.operation_category ?? current.operationCategory,
+            deliveryAddress: current.deliveryAddress,
+            notes: args.notes ?? current.notes,
+            lines: args.lines ? toLines(args.lines) : keepLines(current.lines),
+          });
+          const invoice = await this.invoices.updateDraft(
+            where,
+            args.invoice_id,
+            input,
+            String(current.version),
+          );
+          return { id: invoice.id, total: euros(invoice.totalMinor), link: link(`/invoices/${invoice.id}`) };
         },
       ),
     );

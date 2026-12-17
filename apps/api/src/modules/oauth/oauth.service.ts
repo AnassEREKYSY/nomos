@@ -113,6 +113,134 @@ export function trustOf(redirectUri: string): "verified" | "local" | "unverified
   return LOOPBACK.has(host) ? "local" : "unverified";
 }
 
+/**
+ * Letters that look like Latin ones, in both cases (Cyrillic, Greek, IPA small capitals), and the digits and signs
+ * people swap in. Looked up before lowercasing, so a capital look-alike can't lowercase into something unlisted.
+ */
+const LOOKALIKES: Record<string, string> = {
+  а: "a",
+  А: "a",
+  в: "b",
+  В: "b",
+  с: "c",
+  С: "c",
+  е: "e",
+  Е: "e",
+  к: "k",
+  К: "k",
+  м: "m",
+  М: "m",
+  н: "h",
+  Н: "h",
+  о: "o",
+  О: "o",
+  р: "p",
+  Р: "p",
+  т: "t",
+  Т: "t",
+  х: "x",
+  Х: "x",
+  у: "y",
+  У: "y",
+  і: "i",
+  І: "i",
+  ј: "j",
+  Ј: "j",
+  ѕ: "s",
+  Ѕ: "s",
+  һ: "h",
+  ԁ: "d",
+  ӏ: "l",
+  Ӏ: "l",
+  И: "n",
+  и: "n",
+  п: "n",
+  л: "l",
+  α: "a",
+  Α: "a",
+  β: "b",
+  Β: "b",
+  ε: "e",
+  Ε: "e",
+  ζ: "z",
+  Ζ: "z",
+  η: "n",
+  Η: "h",
+  ι: "i",
+  Ι: "i",
+  κ: "k",
+  Κ: "k",
+  μ: "m",
+  Μ: "m",
+  ν: "v",
+  Ν: "n",
+  ο: "o",
+  Ο: "o",
+  ρ: "p",
+  Ρ: "p",
+  τ: "t",
+  Τ: "t",
+  χ: "x",
+  Χ: "x",
+  υ: "u",
+  ʟ: "l",
+  ɑ: "a",
+  ɩ: "i",
+  ɪ: "i",
+  ɴ: "n",
+  ᴍ: "m",
+  ᴏ: "o",
+  ꜱ: "s",
+  ᴄ: "c",
+  ᴅ: "d",
+  ᴇ: "e",
+  ᴜ: "u",
+  "0": "o",
+  "1": "l",
+  "3": "e",
+  "4": "a",
+  "5": "s",
+  "7": "t",
+  "@": "a",
+  $: "s",
+  "|": "l",
+  "!": "i",
+};
+
+/**
+ * What each word of a name looks like, as plain lowercase letters: accents off, look-alikes and swapped digits
+ * mapped, everything else dropped. "C1аude", "ΝOMOS" and "Ｃｌａｕｄｅ" all become what they imitate.
+ */
+export function nameWords(name: string): string[] {
+  return (
+    name
+      .normalize("NFKD")
+      .replace(/\p{M}/gu, "")
+      // Words end at spaces, punctuation and symbols, except the signs people swap in for letters.
+      .split(/(?:(?![@$|!])[\s\p{P}\p{S}])+/u)
+      .map((word) =>
+        [...word]
+          .map((char) => LOOKALIKES[char] ?? LOOKALIKES[char.toLowerCase()] ?? char.toLowerCase())
+          .join("")
+          .replace(/[^a-z]/g, ""),
+      )
+      .filter(Boolean)
+  );
+}
+
+/**
+ * Latin mixed with an alphabet whose letters copy Latin ones (Cyrillic, Greek, Armenian, Cherokee, Lisu, Coptic):
+ * the classic disguise, and never needed for a real app name.
+ */
+export function mixesScripts(name: string): boolean {
+  return (
+    /\p{Script=Latin}/u.test(name) &&
+    /[\p{Script=Cyrillic}\p{Script=Greek}\p{Script=Armenian}\p{Script=Cherokee}\p{Script=Lisu}\p{Script=Coptic}]/u.test(
+      name,
+    )
+  );
+}
+
 /** OAuth 2.1 for MCP clients: open registration, PKCE-only public clients, short access tokens, rotating refresh. */
 @Injectable()
 export class OAuthService {
@@ -156,9 +284,15 @@ export class OAuthService {
     // Registration is open, so a name proves nothing. Names people trust can't be borrowed: never "Nomos", and
     // "Claude" only for an app that sends people back to Claude or to this computer (Claude Code and Claude
     // Desktop's local proxy sign in through a loopback address: the code never leaves the user's machine).
-    const borrowsNomos = /nomos/i.test(name);
+    if (mixesScripts(name)) {
+      throw new OAuthError("invalid_client_metadata", "Use a single alphabet in the app name");
+    }
+    const words = nameWords(name);
+    const joined = words.join("");
+    // From any word on, the letters spell a name starting with "nomos" ("Pay-Nomos", "Nomo s", "N.0.m.o.s").
+    const borrowsNomos = words.some((_, i) => words.slice(i).join("").startsWith("nomos"));
     const borrowsClaude =
-      /claude|anthropic/i.test(name) && (uris as string[]).some((uri) => trustOf(uri) === "unverified");
+      /claude|anthropic/.test(joined) && (uris as string[]).some((uri) => trustOf(uri) === "unverified");
     if (borrowsNomos || borrowsClaude) {
       throw new OAuthError("invalid_client_metadata", "This app name is reserved");
     }
