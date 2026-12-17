@@ -1,8 +1,8 @@
 import { Inject, Injectable } from "@nestjs/common";
-import { and, desc, eq, gt, isNull } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
 import { type DatabaseHandle } from "../../database/client.js";
 import { DATABASE } from "../../database/database.module.js";
-import { oauthClients, oauthGrants, oauthTokens } from "../../database/schema/index.js";
+import { mcpActivity, oauthClients, oauthGrants, oauthTokens } from "../../database/schema/index.js";
 
 export type TokenKind = "code" | "access" | "refresh";
 
@@ -23,12 +23,25 @@ export interface TokenRow {
   grantRevoked: boolean;
 }
 
+export interface AppActivity {
+  tool: string;
+  summary: string;
+  path: string | null;
+  at: Date;
+}
+
 export interface ConnectedApp {
   id: string;
   name: string;
   createdAt: Date;
   lastUsedAt: Date | null;
+  /** Set for an app disconnected in the last 30 days: still listed, so what it did stays visible. */
+  revokedAt: Date | null;
+  activity: AppActivity[];
 }
+
+/** Changes shown per app: the latest ones. */
+const ACTIVITY_SHOWN = 10;
 
 /** All SQL for MCP connections. Only token hashes ever reach the database. */
 @Injectable()
@@ -148,18 +161,61 @@ export class OAuthRepository {
     if (row) await this.revokeGrantById(row.grantId);
   }
 
+  /** Live apps, and apps disconnected in the last 30 days, each with its latest changes. */
   async connectedApps(userId: string): Promise<ConnectedApp[]> {
-    return this.db
+    const apps = await this.db
       .select({
         id: oauthGrants.id,
         name: oauthClients.name,
         createdAt: oauthGrants.createdAt,
         lastUsedAt: oauthGrants.lastUsedAt,
+        revokedAt: oauthGrants.revokedAt,
       })
       .from(oauthGrants)
       .innerJoin(oauthClients, eq(oauthClients.id, oauthGrants.clientId))
-      .where(and(eq(oauthGrants.userId, userId), isNull(oauthGrants.revokedAt)))
+      .where(
+        and(
+          eq(oauthGrants.userId, userId),
+          or(isNull(oauthGrants.revokedAt), gt(oauthGrants.revokedAt, sql`now() - interval '30 days'`)),
+        ),
+      )
       .orderBy(desc(oauthGrants.createdAt));
+    if (apps.length === 0) return [];
+    // The latest few per app, in one query: a window over each grant's rows.
+    const ranked = this.db
+      .select({
+        grantId: mcpActivity.grantId,
+        tool: mcpActivity.tool,
+        summary: mcpActivity.summary,
+        path: mcpActivity.path,
+        at: mcpActivity.createdAt,
+        rank: sql<number>`row_number() OVER (PARTITION BY ${mcpActivity.grantId} ORDER BY ${mcpActivity.createdAt} DESC)`.as(
+          "rank",
+        ),
+      })
+      .from(mcpActivity)
+      .where(
+        inArray(
+          mcpActivity.grantId,
+          apps.map((app) => app.id),
+        ),
+      )
+      .as("ranked");
+    const rows = await this.db
+      .select()
+      .from(ranked)
+      .where(sql`${ranked.rank} <= ${ACTIVITY_SHOWN}`)
+      .orderBy(desc(ranked.at));
+    return apps.map((app) => ({
+      ...app,
+      activity: rows
+        .filter((row) => row.grantId === app.id)
+        .map(({ tool, summary, path, at }) => ({ tool, summary, path, at })),
+    }));
+  }
+
+  async recordActivity(grantId: string, tool: string, summary: string, path: string | null): Promise<void> {
+    await this.db.insert(mcpActivity).values({ grantId, tool, summary: summary.slice(0, 300), path });
   }
 
   /** Scoped to the user: someone else's grant id is simply not found. */

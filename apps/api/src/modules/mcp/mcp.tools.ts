@@ -22,6 +22,7 @@ import { type Env } from "../../config/env.js";
 import { ClientsRepository } from "../clients/clients.repository.js";
 import { CompaniesRepository } from "../companies/companies.repository.js";
 import { InvoicesService } from "../documents/invoices.service.js";
+import { OAuthService } from "../oauth/oauth.service.js";
 import { QuotesService } from "../documents/quotes.service.js";
 import { OverviewService } from "../overview/overview.service.js";
 import { ProductsRepository } from "../products/products.repository.js";
@@ -138,12 +139,22 @@ export class McpTools {
     private readonly quotes: QuotesService,
     private readonly clients: ClientsRepository,
     private readonly products: ProductsRepository,
+    private readonly oauth: OAuthService,
     @Inject(ENV) private readonly env: Env,
   ) {}
 
-  server(userId: string): McpServer {
+  server(userId: string, grantId: string): McpServer {
     const server = new McpServer({ name: "nomos", version: "1.0.0" }, { instructions: INSTRUCTIONS });
     const link = (path: string) => `${this.env.WEB_ORIGIN}${path}`;
+    const money = (minor: number) => `${(minor / 100).toFixed(2).replace(".", ",")} €`;
+    /** Notes a change for the user's "Connected AI apps" list. A failed note never fails the change itself. */
+    const note = async (tool: string, summary: string, path: string | null) => {
+      try {
+        await this.oauth.recordActivity(grantId, tool, summary, path);
+      } catch (error) {
+        Logger.error(`MCP activity not recorded: ${safeErrorText(error)}`, "Mcp");
+      }
+    };
 
     /** The scope a tool works in: the named company if the user belongs to it, or their only company. */
     const scope = async (requested: string | undefined) => {
@@ -378,6 +389,11 @@ export class McpTools {
             lines: toLines(args.lines),
           });
           const quote = await this.quotes.createDraft(await scope(args.company_id), input);
+          await note(
+            "create_draft_quote",
+            `Drafted a quote for ${quote.client?.name ?? "a client"}, ${money(quote.totalMinor)}`,
+            `/quotes/${quote.id}`,
+          );
           return {
             id: quote.id,
             status: quote.status,
@@ -424,6 +440,11 @@ export class McpTools {
             lines: toLines(args.lines),
           });
           const invoice = await this.invoices.createDraft(await scope(args.company_id), input);
+          await note(
+            "create_draft_invoice",
+            `Drafted an invoice for ${invoice.client?.name ?? "a client"}, ${money(invoice.totalMinor)}`,
+            `/invoices/${invoice.id}`,
+          );
           return {
             id: invoice.id,
             status: invoice.status,
@@ -485,6 +506,7 @@ export class McpTools {
             vatNumber: args.vat_number,
           });
           const client = await this.clients.create(await scope(args.company_id), input);
+          await note("create_client", `Added the client ${client.name}`, "/clients");
           return { id: client.id, name: client.name, kind: client.kind, link: link(`/clients/${client.id}`) };
         },
       ),
@@ -523,6 +545,11 @@ export class McpTools {
             vatRateBp: Math.round((args.vat_rate ?? 0) * 100),
           });
           const product = await this.products.create(await scope(args.company_id), input);
+          await note(
+            "create_product",
+            `Added ${product.name} at ${money(product.unitPriceMinor)}`,
+            "/products",
+          );
           return { id: product.id, name: product.name, unit_price: euros(product.unitPriceMinor) };
         },
       ),
@@ -565,6 +592,11 @@ export class McpTools {
           });
           // The version read above: a change made in the app meanwhile is never silently overwritten.
           const quote = await this.quotes.updateDraft(where, args.quote_id, input, String(current.version));
+          await note(
+            "update_draft_quote",
+            `Changed the draft quote for ${quote.client?.name ?? "a client"}, now ${money(quote.totalMinor)}`,
+            `/quotes/${quote.id}`,
+          );
           return { id: quote.id, total: euros(quote.totalMinor), link: link(`/quotes/${quote.id}`) };
         },
       ),
@@ -614,6 +646,11 @@ export class McpTools {
             args.invoice_id,
             input,
             String(current.version),
+          );
+          await note(
+            "update_draft_invoice",
+            `Changed the draft invoice for ${invoice.client?.name ?? "a client"}, now ${money(invoice.totalMinor)}`,
+            `/invoices/${invoice.id}`,
           );
           return { id: invoice.id, total: euros(invoice.totalMinor), link: link(`/invoices/${invoice.id}`) };
         },

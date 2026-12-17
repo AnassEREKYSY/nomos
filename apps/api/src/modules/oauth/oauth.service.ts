@@ -322,6 +322,10 @@ export class OAuthService {
     return this.repository.connectedApps(userId);
   }
 
+  recordActivity(grantId: string, tool: string, summary: string, path: string | null) {
+    return this.repository.recordActivity(grantId, tool, summary, path);
+  }
+
   revokeGrant(userId: string, grantId: string) {
     return this.repository.revokeGrant(userId, grantId);
   }

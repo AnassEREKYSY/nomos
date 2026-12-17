@@ -262,6 +262,9 @@ Every request carries a bearer token and gets a fresh server bound to that token
   draft invoices. Nothing issues, sends, deletes or records a payment: those stay in the app. Each call goes
   through the same membership check and services as the web app, so row-level security and the rules apply.
   Errors the agent sees are written for it; anything unexpected is logged and answered with a generic sentence.
+- **Activity:** every change an app makes (clients, products, drafts) is noted with a sentence and the page to
+  open, and shown under its name on the profile page. Disconnected apps stay listed 30 days, so what they did stays
+  visible; notes older than 90 days are dropped.
 - **Limits:** 300 calls per connection per 10 minutes, 10 registrations per address per hour, 60 token requests per
   address per minute. Apps nobody approved within a day are deleted by the daily purge, with expired tokens.
 
