@@ -20,6 +20,7 @@
     "@fastify/helmet": "^13.0.0",
     "@fastify/rate-limit": "^11.3.0",
     "@fontsource/instrument-sans": "^5.3.0",
+    "@modelcontextprotocol/sdk": "1.32.3",
     "@nestjs/common": "^12.6.3",
     "@nestjs/core": "^12.6.3",
     "@nestjs/platform-fastify": "^12.6.3",

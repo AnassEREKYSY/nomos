@@ -33,10 +33,14 @@ export function proxy(request: NextRequest): NextResponse {
     return NextResponse.rewrite(new URL(`${pathname}${search}`, apiOrigin()));
   }
 
+  // OAuth discovery documents: read by MCP clients from their own servers, without any cookie.
+  if (pathname.startsWith("/.well-known/oauth-")) return NextResponse.next();
+
   if (!SESSION_COOKIES.some((name) => request.cookies.has(name)) && !PUBLIC_PATHS.has(pathname)) {
     const url = request.nextUrl.clone();
     url.pathname = "/sign-in";
-    url.search = "";
+    // An app asking for access: after sign-in, come back to its consent page with the same request.
+    url.search = pathname === "/oauth/authorize" ? `?next=${encodeURIComponent(`${pathname}${search}`)}` : "";
     return NextResponse.redirect(url);
   }
 

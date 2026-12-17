@@ -8,5 +8,6 @@ import { ClientsRepository } from "./clients.repository.js";
   imports: [AuthModule, CompaniesModule],
   controllers: [ClientsController],
   providers: [ClientsRepository],
+  exports: [ClientsRepository],
 })
 export class ClientsModule {}

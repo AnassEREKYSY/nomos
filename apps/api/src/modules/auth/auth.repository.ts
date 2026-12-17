@@ -4,7 +4,7 @@ import { and, desc, eq, gt, gte, inArray, isNull, lt, ne, sql } from "drizzle-or
 import { pgCode } from "../../common/safe-error.js";
 import { type Database, type DatabaseHandle, type Transaction } from "../../database/client.js";
 import { DATABASE } from "../../database/database.module.js";
-import { emailTokens, sessions, users } from "../../database/schema/index.js";
+import { emailTokens, oauthGrants, sessions, users } from "../../database/schema/index.js";
 
 /** Characters of the session hash shown as its public id: enough to never collide in one user's sessions. */
 export const SESSION_ID_LENGTH = 16;
@@ -378,13 +378,24 @@ export class AuthRepository {
     return rows.length > 0;
   }
 
+  /**
+   * Also disconnects every connected app (MCP): a password change, a reset or "sign out everywhere else" must end
+   * every way into the account, not only the browsers.
+   */
   async revokeOtherSessions(userId: string, keepTokenHash: string): Promise<void> {
-    await this.db
-      .update(sessions)
-      .set({ revokedAt: new Date() })
-      .where(
-        and(eq(sessions.userId, userId), isNull(sessions.revokedAt), ne(sessions.tokenHash, keepTokenHash)),
-      );
+    const now = new Date();
+    await this.db.transaction(async (tx) => {
+      await tx
+        .update(sessions)
+        .set({ revokedAt: now })
+        .where(
+          and(eq(sessions.userId, userId), isNull(sessions.revokedAt), ne(sessions.tokenHash, keepTokenHash)),
+        );
+      await tx
+        .update(oauthGrants)
+        .set({ revokedAt: now })
+        .where(and(eq(oauthGrants.userId, userId), isNull(oauthGrants.revokedAt)));
+    });
   }
 
   /** Serialises verification requests of one user until the transaction ends, so the hourly limit is exact. */

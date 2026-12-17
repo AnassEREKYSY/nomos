@@ -56,6 +56,7 @@ Most invoicing tools either target one country and one company type, or leave th
 | Quotes and invoices with legal numbering, credit notes, PDF                                      | 🛠 Planned (Sprint 3)          |
 | Payments, reminder emails, dashboard                                                             | 🛠 Planned (Sprint 4)          |
 | Docker images, deployment to a VPS, load tests                                                   | 🛠 Planned (Sprint 5)          |
+| Connect Claude or another AI agent over MCP: read your data, create drafts                       | ✅ `/api/mcp`, OAuth sign-in  |
 | Online payments (Stripe), bank connection, accountant export                                     | 🔜 Coming soon page in the UI |
 | Belgium, Morocco, United States                                                                  | 🔜 Coming soon page in the UI |
 

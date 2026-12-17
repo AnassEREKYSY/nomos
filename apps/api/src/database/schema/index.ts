@@ -4,3 +4,4 @@ export * from "./identity.js";
 export * from "./billing.js";
 export * from "./audit.js";
 export * from "./reminders.js";
+export * from "./oauth.js";
