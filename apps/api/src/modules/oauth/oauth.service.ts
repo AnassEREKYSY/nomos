@@ -212,22 +212,33 @@ const LOOKALIKES: Record<string, string> = {
  * mapped, everything else dropped. "C1аude", "ΝOMOS" and "Ｃｌａｕｄｅ" all become what they imitate.
  */
 export function nameWords(name: string): string[] {
-  return name
-    .normalize("NFKD")
-    .replace(/\p{M}/gu, "")
-    .split(/\s+/)
-    .map((word) =>
-      [...word]
-        .map((char) => LOOKALIKES[char] ?? LOOKALIKES[char.toLowerCase()] ?? char.toLowerCase())
-        .join("")
-        .replace(/[^a-z]/g, ""),
-    )
-    .filter(Boolean);
+  return (
+    name
+      .normalize("NFKD")
+      .replace(/\p{M}/gu, "")
+      // Words end at spaces, punctuation and symbols, except the signs people swap in for letters.
+      .split(/(?:(?![@$|!])[\s\p{P}\p{S}])+/u)
+      .map((word) =>
+        [...word]
+          .map((char) => LOOKALIKES[char] ?? LOOKALIKES[char.toLowerCase()] ?? char.toLowerCase())
+          .join("")
+          .replace(/[^a-z]/g, ""),
+      )
+      .filter(Boolean)
+  );
 }
 
-/** Latin mixed with Cyrillic or Greek in one name: the classic disguise, and never needed for a real app name. */
+/**
+ * Latin mixed with an alphabet whose letters copy Latin ones (Cyrillic, Greek, Armenian, Cherokee, Lisu, Coptic):
+ * the classic disguise, and never needed for a real app name.
+ */
 export function mixesScripts(name: string): boolean {
-  return /\p{Script=Latin}/u.test(name) && /[\p{Script=Cyrillic}\p{Script=Greek}]/u.test(name);
+  return (
+    /\p{Script=Latin}/u.test(name) &&
+    /[\p{Script=Cyrillic}\p{Script=Greek}\p{Script=Armenian}\p{Script=Cherokee}\p{Script=Lisu}\p{Script=Coptic}]/u.test(
+      name,
+    )
+  );
 }
 
 /** OAuth 2.1 for MCP clients: open registration, PKCE-only public clients, short access tokens, rotating refresh. */
@@ -278,9 +289,8 @@ export class OAuthService {
     }
     const words = nameWords(name);
     const joined = words.join("");
-    // A word that is or starts with "nomos", or a name that spells it once dots and spaces go ("N.o.m.o.s"):
-    // "Autónomos" or "Gastronomos" stay possible.
-    const borrowsNomos = joined === "nomos" || words.some((word) => word.startsWith("nomos"));
+    // From any word on, the letters spell a name starting with "nomos" ("Pay-Nomos", "Nomo s", "N.0.m.o.s").
+    const borrowsNomos = words.some((_, i) => words.slice(i).join("").startsWith("nomos"));
     const borrowsClaude =
       /claude|anthropic/.test(joined) && (uris as string[]).some((uri) => trustOf(uri) === "unverified");
     if (borrowsNomos || borrowsClaude) {
