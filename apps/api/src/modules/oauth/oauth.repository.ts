@@ -25,6 +25,7 @@ export interface TokenRow {
 }
 
 export interface AppActivity {
+  id: string;
   tool: string;
   summary: string;
   path: string | null;
@@ -197,6 +198,7 @@ export class OAuthRepository {
     // The latest few per app, in one query: a window over each grant's rows.
     const ranked = this.db
       .select({
+        id: mcpActivity.id,
         grantId: mcpActivity.grantId,
         tool: mcpActivity.tool,
         summary: mcpActivity.summary,
@@ -223,7 +225,7 @@ export class OAuthRepository {
       ...app,
       activity: rows
         .filter((row) => row.grantId === app.id)
-        .map(({ tool, summary, path, at }) => ({ tool, summary, path, at })),
+        .map(({ id, tool, summary, path, at }) => ({ id, tool, summary, path, at })),
     }));
   }
 

@@ -219,22 +219,33 @@ const LOOKALIKES: Record<string, string> = {
  * mapped, everything else dropped. "C1аude", "ΝOMOS" and "Ｃｌａｕｄｅ" all become what they imitate.
  */
 export function nameWords(name: string): string[] {
-  return name
-    .normalize("NFKD")
-    .replace(/\p{M}/gu, "")
-    .split(/\s+/)
-    .map((word) =>
-      [...word]
-        .map((char) => LOOKALIKES[char] ?? LOOKALIKES[char.toLowerCase()] ?? char.toLowerCase())
-        .join("")
-        .replace(/[^a-z]/g, ""),
-    )
-    .filter(Boolean);
+  return (
+    name
+      .normalize("NFKD")
+      .replace(/\p{M}/gu, "")
+      // Words end at spaces, punctuation and symbols, except the signs people swap in for letters.
+      .split(/(?:(?![@$|!])[\s\p{P}\p{S}])+/u)
+      .map((word) =>
+        [...word]
+          .map((char) => LOOKALIKES[char] ?? LOOKALIKES[char.toLowerCase()] ?? char.toLowerCase())
+          .join("")
+          .replace(/[^a-z]/g, ""),
+      )
+      .filter(Boolean)
+  );
 }
 
-/** Latin mixed with Cyrillic or Greek in one name: the classic disguise, and never needed for a real app name. */
+/**
+ * Latin mixed with an alphabet whose letters copy Latin ones (Cyrillic, Greek, Armenian, Cherokee, Lisu, Coptic):
+ * the classic disguise, and never needed for a real app name.
+ */
 export function mixesScripts(name: string): boolean {
-  return /\p{Script=Latin}/u.test(name) && /[\p{Script=Cyrillic}\p{Script=Greek}]/u.test(name);
+  return (
+    /\p{Script=Latin}/u.test(name) &&
+    /[\p{Script=Cyrillic}\p{Script=Greek}\p{Script=Armenian}\p{Script=Cherokee}\p{Script=Lisu}\p{Script=Coptic}]/u.test(
+      name,
+    )
+  );
 }
 
 /** Control characters and surrounding spaces out, length capped: it is shown to the user as the app's name. */
@@ -249,14 +260,15 @@ export function cleanName(raw: string): string {
  * Registration is open, so a name proves nothing. Names people trust can't be borrowed: never "Nomos", and "Claude"
  * only for an app that sends people back to Claude or to this computer (Claude Code and Claude Desktop's local
  * proxy sign in through a loopback address: the code never leaves the user's machine), or that is named by a
- * metadata URL on Claude's own domains. A word that is or starts with "nomos", or a name that spells it once dots
- * and spaces go ("N.o.m.o.s"), is refused; "Autónomos" or "Gastronomos" stay possible.
+ * metadata URL on Claude's own domains. Words end at spaces and punctuation; "Autónomos" or
+ * "Gastronomos" stay possible.
  */
 export function reservedName(name: string, redirectUris: string[], clientId = ""): boolean {
   if (mixesScripts(name)) return true;
   const words = nameWords(name);
   const joined = words.join("");
-  if (joined === "nomos" || words.some((word) => word.startsWith("nomos"))) return true;
+  // From any word on, the letters spell a name starting with "nomos" ("Pay-Nomos", "Nomo s", "N.0.m.o.s").
+  if (words.some((_, i) => words.slice(i).join("").startsWith("nomos"))) return true;
   return (
     /claude|anthropic/.test(joined) && redirectUris.some((uri) => trustOf(uri, clientId) === "unverified")
   );
