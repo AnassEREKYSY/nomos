@@ -1,8 +1,9 @@
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Logger } from "@nestjs/common";
 import { createHash, randomBytes } from "node:crypto";
 import { ENV } from "../../config/config.module.js";
 import { type Env } from "../../config/env.js";
-import { OAuthRepository } from "./oauth.repository.js";
+import { type ClientMetadata, fetchClientMetadata, isMetadataUrl } from "./client-metadata.js";
+import { type ClientRow, OAuthRepository } from "./oauth.repository.js";
 
 export const SCOPE = "nomos";
 const CODE_TTL_MS = 10 * 60_000;
@@ -71,6 +72,8 @@ export function authorizationServerMetadata(origin: string) {
     token_endpoint_auth_methods_supported: ["none"],
     revocation_endpoint_auth_methods_supported: ["none"],
     scopes_supported: [SCOPE],
+    // Apps may name themselves by an https URL that publishes their details (Client ID Metadata Documents).
+    client_id_metadata_document_supported: true,
   };
 }
 
@@ -106,8 +109,12 @@ export function acceptableRedirectUri(value: unknown): value is string {
 const VERIFIED_HOSTS = new Set(["claude.ai", "claude.com"]);
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
-/** How the consent page should present an app, from where it sends people back. */
-export function trustOf(redirectUri: string): "verified" | "local" | "unverified" {
+/**
+ * How the consent page should present an app. An app named by a metadata URL on claude.ai or claude.com is Claude,
+ * wherever it sends people back (Claude Code uses this computer); otherwise it goes by where it sends people back.
+ */
+export function trustOf(redirectUri: string, clientId = ""): "verified" | "local" | "unverified" {
+  if (isMetadataUrl(clientId) && VERIFIED_HOSTS.has(new URL(clientId).hostname)) return "verified";
   const host = new URL(redirectUri).hostname;
   if (VERIFIED_HOSTS.has(host)) return "verified";
   return LOOPBACK.has(host) ? "local" : "unverified";
@@ -230,6 +237,31 @@ export function mixesScripts(name: string): boolean {
   return /\p{Script=Latin}/u.test(name) && /[\p{Script=Cyrillic}\p{Script=Greek}]/u.test(name);
 }
 
+/** Control characters and surrounding spaces out, length capped: it is shown to the user as the app's name. */
+export function cleanName(raw: string): string {
+  return raw
+    .replace(/\p{Cc}/gu, "")
+    .trim()
+    .slice(0, 80);
+}
+
+/**
+ * Registration is open, so a name proves nothing. Names people trust can't be borrowed: never "Nomos", and "Claude"
+ * only for an app that sends people back to Claude or to this computer (Claude Code and Claude Desktop's local
+ * proxy sign in through a loopback address: the code never leaves the user's machine), or that is named by a
+ * metadata URL on Claude's own domains. A word that is or starts with "nomos", or a name that spells it once dots
+ * and spaces go ("N.o.m.o.s"), is refused; "Autónomos" or "Gastronomos" stay possible.
+ */
+export function reservedName(name: string, redirectUris: string[], clientId = ""): boolean {
+  if (mixesScripts(name)) return true;
+  const words = nameWords(name);
+  const joined = words.join("");
+  if (joined === "nomos" || words.some((word) => word.startsWith("nomos"))) return true;
+  return (
+    /claude|anthropic/.test(joined) && redirectUris.some((uri) => trustOf(uri, clientId) === "unverified")
+  );
+}
+
 /** OAuth 2.1 for MCP clients: open registration, PKCE-only public clients, short access tokens, rotating refresh. */
 @Injectable()
 export class OAuthService {
@@ -238,8 +270,36 @@ export class OAuthService {
     @Inject(ENV) private readonly env: Env,
   ) {}
 
+  /** Replaced in tests: the network is not part of them. */
+  metadataFetcher: (clientId: string) => Promise<ClientMetadata> = fetchClientMetadata;
+
   get urls() {
     return oauthUrls(this.env.WEB_ORIGIN);
+  }
+
+  /**
+   * A client by its id. A metadata-document client is fetched on first use and refreshed after a day; a document
+   * that can't be fetched or breaks a rule makes the app unknown, never trusted.
+   */
+  private async client(clientId: string): Promise<ClientRow | null> {
+    if (!isMetadataUrl(clientId)) return this.repository.findClient(clientId);
+    const stored = await this.repository.findClient(clientId);
+    if (stored && Date.now() - stored.createdAt.getTime() < 24 * 3600_000) return stored;
+    try {
+      const doc = await this.metadataFetcher(clientId);
+      if (!doc.redirectUris.every(acceptableRedirectUri)) throw new Error("redirect_uris break the rules");
+      const host = new URL(clientId).hostname;
+      // The same name rules as registration; a name that breaks them is replaced by the app's own host.
+      const name = reservedName(doc.name, doc.redirectUris, clientId) ? host : cleanName(doc.name) || host;
+      await this.repository.saveMetadataClient(clientId, name, doc.redirectUris);
+      return this.repository.findClient(clientId);
+    } catch (error) {
+      Logger.warn(
+        `Client metadata refused for ${new URL(clientId).host}: ${(error as Error).message}`,
+        "OAuth",
+      );
+      return null;
+    }
   }
 
   /** RFC 7591. The name is only ever displayed as text, on the consent page and in the connected-apps list. */
@@ -263,27 +323,11 @@ export class OAuthService {
         "Only public clients (token_endpoint_auth_method none)",
       );
     }
-    const rawName = typeof body.client_name === "string" ? body.client_name : "";
-    // Control characters and surrounding spaces out, length capped: it is shown to the user as the app's name.
-    const name =
-      rawName
-        .replace(/\p{Cc}/gu, "")
-        .trim()
-        .slice(0, 80) || "An unnamed app";
-    // Registration is open, so a name proves nothing. Names people trust can't be borrowed: never "Nomos", and
-    // "Claude" only for an app that sends people back to Claude or to this computer (Claude Code and Claude
-    // Desktop's local proxy sign in through a loopback address: the code never leaves the user's machine).
+    const name = cleanName(typeof body.client_name === "string" ? body.client_name : "") || "An unnamed app";
     if (mixesScripts(name)) {
       throw new OAuthError("invalid_client_metadata", "Use a single alphabet in the app name");
     }
-    const words = nameWords(name);
-    const joined = words.join("");
-    // A word that is or starts with "nomos", or a name that spells it once dots and spaces go ("N.o.m.o.s"):
-    // "Autónomos" or "Gastronomos" stay possible.
-    const borrowsNomos = joined === "nomos" || words.some((word) => word.startsWith("nomos"));
-    const borrowsClaude =
-      /claude|anthropic/.test(joined) && (uris as string[]).some((uri) => trustOf(uri) === "unverified");
-    if (borrowsNomos || borrowsClaude) {
+    if (reservedName(name, uris as string[])) {
       throw new OAuthError("invalid_client_metadata", "This app name is reserved");
     }
     const clientId = newToken("nmo_client");
@@ -305,14 +349,18 @@ export class OAuthService {
     clientId: string,
     redirectUri: string,
   ): Promise<{ name: string; redirectHost: string; trust: ReturnType<typeof trustOf> } | null> {
-    const client = await this.repository.findClient(clientId);
+    const client = await this.client(clientId);
     if (!client || !client.redirectUris.includes(redirectUri)) return null;
-    return { name: client.name, redirectHost: new URL(redirectUri).host, trust: trustOf(redirectUri) };
+    return {
+      name: client.name,
+      redirectHost: new URL(redirectUri).host,
+      trust: trustOf(redirectUri, client.clientId),
+    };
   }
 
   /** The signed-in user said yes on the consent page: a single-use code, sent back to the app's redirect URI. */
   async approve(userId: string, request: AuthorizeRequest): Promise<{ redirectTo: string }> {
-    const client = await this.repository.findClient(request.clientId);
+    const client = await this.client(request.clientId);
     if (!client || !client.redirectUris.includes(request.redirectUri)) {
       throw new OAuthError("invalid_request", "Unknown app or redirect address");
     }
@@ -333,7 +381,7 @@ export class OAuthService {
   async deny(
     request: Pick<AuthorizeRequest, "clientId" | "redirectUri" | "state">,
   ): Promise<{ redirectTo: string }> {
-    const client = await this.repository.findClient(request.clientId);
+    const client = await this.client(request.clientId);
     if (!client || !client.redirectUris.includes(request.redirectUri)) {
       throw new OAuthError("invalid_request", "Unknown app or redirect address");
     }

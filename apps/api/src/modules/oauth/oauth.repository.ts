@@ -11,6 +11,7 @@ export interface ClientRow {
   clientId: string;
   name: string;
   redirectUris: string[];
+  createdAt: Date;
 }
 
 export interface TokenRow {
@@ -63,10 +64,22 @@ export class OAuthRepository {
         clientId: oauthClients.clientId,
         name: oauthClients.name,
         redirectUris: oauthClients.redirectUris,
+        createdAt: oauthClients.createdAt,
       })
       .from(oauthClients)
       .where(eq(oauthClients.clientId, clientId));
     return row ?? null;
+  }
+
+  /** A metadata-document client, stored or refreshed: its row stands for the document until the next refresh. */
+  async saveMetadataClient(clientId: string, name: string, redirectUris: string[]): Promise<void> {
+    await this.db
+      .insert(oauthClients)
+      .values({ clientId, name, redirectUris })
+      .onConflictDoUpdate({
+        target: oauthClients.clientId,
+        set: { name, redirectUris, createdAt: new Date() },
+      });
   }
 
   /** The user's live grant for this client, or a new one: approving twice does not pile up grants. */

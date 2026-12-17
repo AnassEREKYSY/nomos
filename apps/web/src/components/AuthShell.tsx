@@ -22,7 +22,10 @@ export function AuthShell({ children, switchText, switchLabel, switchHref }: Aut
           </span>
         </div>
         <div className={styles.content}>{children}</div>
-        <p className={styles.foot}>Passwords are never stored, only a protected fingerprint of them.</p>
+        <p className={styles.foot}>
+          Passwords are never stored, only a protected fingerprint of them.{" "}
+          <Link href="/privacy">Privacy</Link>
+        </p>
       </section>
       <aside className={styles.aside} aria-label="About Nomos">
         <p className={styles.pitch}>
