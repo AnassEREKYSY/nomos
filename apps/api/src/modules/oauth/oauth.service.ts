@@ -1,8 +1,9 @@
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Logger } from "@nestjs/common";
 import { createHash, randomBytes } from "node:crypto";
 import { ENV } from "../../config/config.module.js";
 import { type Env } from "../../config/env.js";
-import { OAuthRepository } from "./oauth.repository.js";
+import { type ClientMetadata, fetchClientMetadata, isMetadataUrl } from "./client-metadata.js";
+import { type ClientRow, OAuthRepository } from "./oauth.repository.js";
 
 export const SCOPE = "nomos";
 const CODE_TTL_MS = 10 * 60_000;
@@ -71,6 +72,8 @@ export function authorizationServerMetadata(origin: string) {
     token_endpoint_auth_methods_supported: ["none"],
     revocation_endpoint_auth_methods_supported: ["none"],
     scopes_supported: [SCOPE],
+    // Apps may name themselves by an https URL that publishes their details (Client ID Metadata Documents).
+    client_id_metadata_document_supported: true,
   };
 }
 
@@ -106,8 +109,18 @@ export function acceptableRedirectUri(value: unknown): value is string {
 const VERIFIED_HOSTS = new Set(["claude.ai", "claude.com"]);
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
-/** How the consent page should present an app, from where it sends people back. */
-export function trustOf(redirectUri: string): "verified" | "local" | "unverified" {
+/**
+ * The exact metadata documents Anthropic publishes for its apps. Pinned, not the whole domain: claude.ai also
+ * serves content people publish, and this one label is what the consent page's warning rests on.
+ */
+const VERIFIED_METADATA_URLS = new Set(["https://claude.ai/oauth/claude-code-client-metadata"]);
+
+/**
+ * How the consent page should present an app. Claude's own published documents are Claude wherever they send
+ * people back (Claude Code uses this computer); every other app goes by where it sends people back.
+ */
+export function trustOf(redirectUri: string, clientId = ""): "verified" | "local" | "unverified" {
+  if (VERIFIED_METADATA_URLS.has(clientId)) return "verified";
   const host = new URL(redirectUri).hostname;
   if (VERIFIED_HOSTS.has(host)) return "verified";
   return LOOPBACK.has(host) ? "local" : "unverified";
@@ -241,6 +254,60 @@ export function mixesScripts(name: string): boolean {
   );
 }
 
+/** Control characters and surrounding spaces out, length capped: it is shown to the user as the app's name. */
+export function cleanName(raw: string): string {
+  return raw
+    .replace(/\p{Cc}/gu, "")
+    .trim()
+    .slice(0, 80);
+}
+
+/**
+ * Registration is open, so a name proves nothing. Names people trust can't be borrowed: never "Nomos", and "Claude"
+ * only for an app that sends people back to Claude or to this computer (Claude Code and Claude Desktop's local
+ * proxy sign in through a loopback address: the code never leaves the user's machine), or that is named by a
+ * metadata URL on Claude's own domains. Words end at spaces and punctuation; "Autónomos" or
+ * "Gastronomos" stay possible.
+ */
+export function reservedName(name: string, redirectUris: string[], clientId = ""): boolean {
+  if (mixesScripts(name)) return true;
+  const words = nameWords(name);
+  const joined = words.join("");
+  // From any word on, the letters spell a name starting with "nomos" ("Pay-Nomos", "Nomo s", "N.0.m.o.s").
+  if (words.some((_, i) => words.slice(i).join("").startsWith("nomos"))) return true;
+  return (
+    /claude|anthropic/.test(joined) && redirectUris.some((uri) => trustOf(uri, clientId) === "unverified")
+  );
+}
+
+/**
+ * Whether a requested redirect is one the app registered. Exact, except for apps on this computer: a loopback
+ * address matches on any port (RFC 8252), since a native app like Claude Code listens on a random free port and
+ * publishes its address without one. Scheme, host, path and query must still match.
+ */
+export function redirectMatches(registered: string, requested: string): boolean {
+  if (registered === requested) return true;
+  let a: URL;
+  let b: URL;
+  try {
+    a = new URL(registered);
+    b = new URL(requested);
+  } catch {
+    return false;
+  }
+  return (
+    a.protocol === "http:" &&
+    b.protocol === "http:" &&
+    LOOPBACK.has(a.hostname) &&
+    a.hostname === b.hostname &&
+    a.pathname === b.pathname &&
+    a.search === b.search &&
+    !b.hash &&
+    !b.username &&
+    !b.password
+  );
+}
+
 /** OAuth 2.1 for MCP clients: open registration, PKCE-only public clients, short access tokens, rotating refresh. */
 @Injectable()
 export class OAuthService {
@@ -249,8 +316,83 @@ export class OAuthService {
     @Inject(ENV) private readonly env: Env,
   ) {}
 
+  /** Replaced in tests: the network is not part of them. */
+  metadataFetcher: (clientId: string) => Promise<ClientMetadata> = fetchClientMetadata;
+
   get urls() {
     return oauthUrls(this.env.WEB_ORIGIN);
+  }
+
+  /**
+   * A client by its id. A metadata-document client is fetched on first use and refreshed after a day; a document
+   * that can't be fetched or breaks a rule makes the app unknown, never trusted.
+   */
+  private async client(clientId: string): Promise<ClientRow | null> {
+    if (!isMetadataUrl(clientId)) return this.repository.findClient(clientId);
+    const stored = await this.repository.findClient(clientId);
+    const age = stored ? Date.now() - stored.createdAt.getTime() : Infinity;
+    if (stored && age < 24 * 3600_000) return stored;
+    // A document that just failed isn't fetched again for a minute: consent pages don't each wait 5 seconds.
+    const failed = this.failures.get(clientId);
+    if (failed && failed.until <= Date.now()) this.failures.delete(clientId);
+    let outcome: Awaited<ReturnType<OAuthService["refresh"]>>;
+    if (failed && failed.until > Date.now()) {
+      outcome = failed.outcome;
+    } else {
+      // One fetch at a time per document, however many consent pages ask for it at once.
+      let pending = this.fetching.get(clientId);
+      if (!pending) {
+        pending = this.refresh(clientId).finally(() => this.fetching.delete(clientId));
+        this.fetching.set(clientId, pending);
+      }
+      outcome = await pending;
+      if (outcome === "unreachable" || outcome === "refused") {
+        // Keys are URLs people choose: the map never grows past a bound.
+        if (this.failures.size >= 1_000) this.failures.clear();
+        this.failures.set(clientId, { outcome, until: Date.now() + 60_000 });
+      }
+    }
+    if (outcome !== "unreachable" && outcome !== "refused") return outcome;
+    // Unreachable for now (network, timeout): the copy known from the last week keeps a working app working. A
+    // document that answered but was refused (withdrawn, broken) gets no grace.
+    if (outcome === "unreachable" && stored && age < 7 * 24 * 3600_000) return stored;
+    return null;
+  }
+
+  private readonly fetching = new Map<string, Promise<ClientRow | "unreachable" | "refused">>();
+  private readonly failures = new Map<string, { outcome: "unreachable" | "refused"; until: number }>();
+
+  /** Fetches a document and stores it. "refused" when it answered but breaks a rule, "unreachable" otherwise. */
+  private async refresh(clientId: string): Promise<ClientRow | "unreachable" | "refused"> {
+    let doc: ClientMetadata;
+    try {
+      doc = await this.metadataFetcher(clientId);
+    } catch (error) {
+      const reason = (error as Error).message;
+      Logger.warn(`Client metadata not fetched for ${new URL(clientId).host}: ${reason}`, "OAuth");
+      // The server answered and the answer was wrong: that is a refusal, not an outage.
+      // A server error or "too many requests" is an outage, not an answer.
+      if (/answered (5\d\d|429)/.test(reason)) return "unreachable";
+      return /answered|does not match|invalid|too large|only public|JSON|non-public|not a metadata/i.test(
+        reason,
+      )
+        ? "refused"
+        : "unreachable";
+    }
+    if (!doc.redirectUris.every(acceptableRedirectUri)) {
+      Logger.warn(
+        `Client metadata refused for ${new URL(clientId).host}: redirect_uris break the rules`,
+        "OAuth",
+      );
+      return "refused";
+    }
+    // The same name rules as registration. A name that breaks them is not shown at all: even the document's own
+    // host could mislead (claude.ai serves content its users publish).
+    const name = reservedName(doc.name, doc.redirectUris, clientId)
+      ? "An unnamed app"
+      : cleanName(doc.name) || "An unnamed app";
+    await this.repository.saveMetadataClient(clientId, name, doc.redirectUris);
+    return (await this.repository.findClient(clientId)) ?? "refused";
   }
 
   /** RFC 7591. The name is only ever displayed as text, on the consent page and in the connected-apps list. */
@@ -274,26 +416,11 @@ export class OAuthService {
         "Only public clients (token_endpoint_auth_method none)",
       );
     }
-    const rawName = typeof body.client_name === "string" ? body.client_name : "";
-    // Control characters and surrounding spaces out, length capped: it is shown to the user as the app's name.
-    const name =
-      rawName
-        .replace(/\p{Cc}/gu, "")
-        .trim()
-        .slice(0, 80) || "An unnamed app";
-    // Registration is open, so a name proves nothing. Names people trust can't be borrowed: never "Nomos", and
-    // "Claude" only for an app that sends people back to Claude or to this computer (Claude Code and Claude
-    // Desktop's local proxy sign in through a loopback address: the code never leaves the user's machine).
+    const name = cleanName(typeof body.client_name === "string" ? body.client_name : "") || "An unnamed app";
     if (mixesScripts(name)) {
       throw new OAuthError("invalid_client_metadata", "Use a single alphabet in the app name");
     }
-    const words = nameWords(name);
-    const joined = words.join("");
-    // From any word on, the letters spell a name starting with "nomos" ("Pay-Nomos", "Nomo s", "N.0.m.o.s").
-    const borrowsNomos = words.some((_, i) => words.slice(i).join("").startsWith("nomos"));
-    const borrowsClaude =
-      /claude|anthropic/.test(joined) && (uris as string[]).some((uri) => trustOf(uri) === "unverified");
-    if (borrowsNomos || borrowsClaude) {
+    if (reservedName(name, uris as string[])) {
       throw new OAuthError("invalid_client_metadata", "This app name is reserved");
     }
     const clientId = newToken("nmo_client");
@@ -315,15 +442,19 @@ export class OAuthService {
     clientId: string,
     redirectUri: string,
   ): Promise<{ name: string; redirectHost: string; trust: ReturnType<typeof trustOf> } | null> {
-    const client = await this.repository.findClient(clientId);
-    if (!client || !client.redirectUris.includes(redirectUri)) return null;
-    return { name: client.name, redirectHost: new URL(redirectUri).host, trust: trustOf(redirectUri) };
+    const client = await this.client(clientId);
+    if (!client || !client.redirectUris.some((uri) => redirectMatches(uri, redirectUri))) return null;
+    return {
+      name: client.name,
+      redirectHost: new URL(redirectUri).host,
+      trust: trustOf(redirectUri, client.clientId),
+    };
   }
 
   /** The signed-in user said yes on the consent page: a single-use code, sent back to the app's redirect URI. */
   async approve(userId: string, request: AuthorizeRequest): Promise<{ redirectTo: string }> {
-    const client = await this.repository.findClient(request.clientId);
-    if (!client || !client.redirectUris.includes(request.redirectUri)) {
+    const client = await this.client(request.clientId);
+    if (!client || !client.redirectUris.some((uri) => redirectMatches(uri, request.redirectUri))) {
       throw new OAuthError("invalid_request", "Unknown app or redirect address");
     }
     if (request.codeChallengeMethod !== "S256" || !/^[A-Za-z0-9_-]{43,128}$/.test(request.codeChallenge)) {
@@ -343,8 +474,8 @@ export class OAuthService {
   async deny(
     request: Pick<AuthorizeRequest, "clientId" | "redirectUri" | "state">,
   ): Promise<{ redirectTo: string }> {
-    const client = await this.repository.findClient(request.clientId);
-    if (!client || !client.redirectUris.includes(request.redirectUri)) {
+    const client = await this.client(request.clientId);
+    if (!client || !client.redirectUris.some((uri) => redirectMatches(uri, request.redirectUri))) {
       throw new OAuthError("invalid_request", "Unknown app or redirect address");
     }
     return {

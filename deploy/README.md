@@ -146,3 +146,14 @@ A failed deploy starts the previous version again, on a database the new migrati
 2. Remove or rename them in a later one, once nothing reads them.
 
 If that rule was broken, the dump taken before the deploy is the way back.
+
+## Privacy contact
+
+The privacy page (`/privacy`) shows an address for data requests. Set it once in `~/nomos/.env`:
+
+```
+CONTACT_EMAIL=you@example.com
+```
+
+and redeploy (or `docker compose -f docker-compose.prod.yml up -d nomos-web`). Without it the page points to the
+GitHub project.

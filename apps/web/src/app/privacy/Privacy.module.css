@@ -1,0 +1,36 @@
+.page {
+  min-height: 100vh;
+  padding: 48px 24px;
+  background: var(--surface-2, #f6f5f2);
+}
+
+.doc {
+  max-width: 680px;
+  margin: 0 auto;
+  background: var(--surface, #fff);
+  border: 1px solid var(--line, #e7e5e0);
+  border-radius: 16px;
+  padding: 36px;
+  line-height: 1.6;
+}
+
+.doc h1 {
+  font-size: 28px;
+  margin: 20px 0 4px;
+}
+
+.doc h2 {
+  font-size: 17px;
+  margin: 26px 0 6px;
+}
+
+.doc ul {
+  padding-left: 1.2em;
+  display: grid;
+  gap: 6px;
+}
+
+.updated {
+  color: var(--muted, #6b6860);
+  margin: 0 0 18px;
+}
