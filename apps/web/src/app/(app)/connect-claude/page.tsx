@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { headers } from "next/headers";
 import Link from "next/link";
 import docs from "../Documents.module.css";
 import page from "../Page.module.css";
@@ -7,11 +8,24 @@ import styles from "./ConnectClaude.module.css";
 
 export const metadata: Metadata = { title: "Connect to Claude · Nomos" };
 
-/** The MCP address, read from the API's own discovery document so it always matches the server. */
+/**
+ * The MCP address, read from the API's own discovery document so it always matches the server. If the API can't
+ * answer in time, the address is built from this site's own origin, which is what the API would say.
+ */
 async function mcpUrl(): Promise<string> {
   const api = process.env.API_INTERNAL_URL ?? "http://127.0.0.1:4000";
-  const response = await fetch(`${api}/api/.well-known/oauth-protected-resource`, { cache: "no-store" });
-  return ((await response.json()) as { resource: string }).resource;
+  try {
+    const response = await fetch(`${api}/api/.well-known/oauth-protected-resource`, {
+      cache: "no-store",
+      signal: AbortSignal.timeout(3_000),
+    });
+    const resource = ((await response.json()) as { resource?: unknown }).resource;
+    if (typeof resource === "string") return resource;
+  } catch {
+    // Falls through to the address built from this site's origin.
+  }
+  const store = await headers();
+  return `https://${store.get("host") ?? "nomos.anasserekysy.com"}/api/mcp`;
 }
 
 const STEPS = [
@@ -115,7 +129,7 @@ export default async function ConnectClaudePage() {
           </div>
         </div>
         <p className={docs.note}>
-          You see everything it changed, and can disconnect it, in{" "}
+          You see its recent changes, and can disconnect it, in{" "}
           <Link href="/settings/profile">Your profile → Connected AI apps</Link>.
         </p>
       </section>

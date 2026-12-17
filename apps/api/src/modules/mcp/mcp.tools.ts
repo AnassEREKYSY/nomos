@@ -685,7 +685,7 @@ export class McpTools {
       {
         title: "Monthly summary",
         description: "What came in, what was invoiced and what is still owed this month.",
-        argsSchema: { company: z.string().optional().describe("Company name, if you have several") },
+        argsSchema: { company: z.string().max(200).optional().describe("Company name, if you have several") },
       },
       ({ company }: { company?: string }) =>
         ask(
@@ -700,7 +700,7 @@ export class McpTools {
       {
         title: "Who's late?",
         description: "Overdue invoices, most late first, with a suggested next step for each.",
-        argsSchema: { company: z.string().optional().describe("Company name, if you have several") },
+        argsSchema: { company: z.string().max(200).optional().describe("Company name, if you have several") },
       },
       ({ company }: { company?: string }) =>
         ask(
@@ -716,8 +716,8 @@ export class McpTools {
         title: "Draft a quote",
         description: "Turns a short description into a draft quote you review in Nomos.",
         argsSchema: {
-          client: z.string().describe("Client name"),
-          work: z.string().describe("What to quote, e.g. 3 days of development at 550 € a day"),
+          client: z.string().max(200).describe("Client name"),
+          work: z.string().max(2000).describe("What to quote, e.g. 3 days of development at 550 € a day"),
         },
       },
       ({ client, work }: { client: string; work: string }) =>
