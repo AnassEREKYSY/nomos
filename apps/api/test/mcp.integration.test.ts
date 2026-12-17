@@ -287,6 +287,15 @@ describe.skipIf(!ownerUrl)("MCP connection (integration)", () => {
       "update_draft_quote",
     ]);
     expect(tools.some((tool) => /issue|send|delete|pay/.test(tool.name))).toBe(false);
+    const prompts = (await mcp(access_token, "prompts/list")).json().result.prompts as { name: string }[];
+    expect(prompts.map((prompt) => prompt.name)).toEqual(["monthly_summary", "who_is_late", "draft_quote"]);
+    const prompt = (
+      await mcp(access_token, "prompts/get", {
+        name: "draft_quote",
+        arguments: { client: "Atelier Rhône", work: "2 days at 550 €" },
+      })
+    ).json().result as { messages: { content: { text: string } }[] };
+    expect(prompt.messages[0]!.content.text).toContain('find the client "Atelier Rhône"');
 
     const companies = JSON.parse((await call(access_token, "list_companies")).text);
     expect(companies).toEqual([expect.objectContaining({ id: companyId, name: "Mcp Studio" })]);

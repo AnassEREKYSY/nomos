@@ -675,6 +675,59 @@ export class McpTools {
       ),
     );
 
+    // Ready-made requests the user can pick in their AI app. Prompt arguments arrive as text (MCP spec).
+    const ask = (text: string) => ({
+      messages: [{ role: "user" as const, content: { type: "text" as const, text } }],
+    });
+
+    server.registerPrompt(
+      "monthly_summary",
+      {
+        title: "Monthly summary",
+        description: "What came in, what was invoiced and what is still owed this month.",
+        argsSchema: { company: z.string().max(200).optional().describe("Company name, if you have several") },
+      },
+      ({ company }: { company?: string }) =>
+        ask(
+          `Using Nomos${company ? ` for the company "${company}"` : ""}: summarise this month. Give the money ` +
+            "received, what was invoiced, what is still owed and the overdue invoices (client, amount, days late). " +
+            "Keep it short, with amounts in euros.",
+        ),
+    );
+
+    server.registerPrompt(
+      "who_is_late",
+      {
+        title: "Who's late?",
+        description: "Overdue invoices, most late first, with a suggested next step for each.",
+        argsSchema: { company: z.string().max(200).optional().describe("Company name, if you have several") },
+      },
+      ({ company }: { company?: string }) =>
+        ask(
+          `Using Nomos${company ? ` for the company "${company}"` : ""}: list the overdue invoices, most late first, ` +
+            "with the client, the amount due and the days late. For each, suggest a polite next step. Don't send " +
+            "anything: I'll do it myself.",
+        ),
+    );
+
+    server.registerPrompt(
+      "draft_quote",
+      {
+        title: "Draft a quote",
+        description: "Turns a short description into a draft quote you review in Nomos.",
+        argsSchema: {
+          client: z.string().max(200).describe("Client name"),
+          work: z.string().max(2000).describe("What to quote, e.g. 3 days of development at 550 € a day"),
+        },
+      },
+      ({ client, work }: { client: string; work: string }) =>
+        ask(
+          `Using Nomos: find the client "${client}" (add them if they don't exist, asking me for any missing ` +
+            `detail), then create a draft quote for: ${work}. Reuse my saved products and prices when they match. ` +
+            "Give me the link to review it.",
+        ),
+    );
+
     return server;
   }
 }
