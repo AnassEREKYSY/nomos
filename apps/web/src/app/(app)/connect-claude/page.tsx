@@ -130,7 +130,8 @@ export default async function ConnectClaudePage() {
         </div>
         <p className={docs.note}>
           You see its recent changes, and can disconnect it, in{" "}
-          <Link href="/settings/profile">Your profile → Connected AI apps</Link>.
+          <Link href="/settings/profile">Your profile → Connected AI apps</Link>. See also how Nomos handles
+          your data: <Link href="/privacy">Privacy</Link>.
         </p>
       </section>
 

@@ -8,6 +8,7 @@ import { createApp } from "../src/app.factory.js";
 import { createDatabase } from "../src/database/client.js";
 import { runMigrations } from "../src/database/migrate.js";
 import { seedReferenceData } from "../src/database/seed/seed.js";
+import { OAuthService } from "../src/modules/oauth/oauth.service.js";
 import { validSiren } from "./sirens.js";
 
 /** The MCP connection end to end: registration, consent, tokens, tools, refresh, replay and revocation. */
@@ -214,6 +215,88 @@ describe.skipIf(!ownerUrl)("MCP connection (integration)", () => {
       redirectHost: "agent.example",
       trust: "unverified",
     });
+  });
+
+  it("trusts Claude's own published metadata documents, and only those", async () => {
+    const oauth = app.get(OAuthService);
+    const docs: Record<string, { name: string; redirectUris: string[] }> = {
+      // As Claude Code publishes it: loopback addresses without a port; it listens on a random one.
+      "https://claude.ai/oauth/claude-code-client-metadata": {
+        name: "Claude Code",
+        redirectUris: ["http://localhost/callback", "http://127.0.0.1/callback"],
+      },
+      "https://evil.example/meta.json": { name: "Claude", redirectUris: ["https://evil.example/cb"] },
+      "https://bad.example/meta.json": { name: "Tool", redirectUris: ["http://bad.example/cb"] },
+      // On Claude's domain but not one of its published documents: no special trust.
+      "https://claude.ai/share/some-user-content": {
+        name: "Claude",
+        redirectUris: ["https://evil.example/cb"],
+      },
+    };
+    oauth.metadataFetcher = async (clientId) => {
+      const doc = docs[clientId];
+      if (!doc) throw new Error("not found");
+      return { clientId, ...doc };
+    };
+    const { cookie } = await signUp();
+    const describe = (clientId: string, redirect: string) =>
+      web(
+        "GET",
+        `/api/v1/oauth/clients/${encodeURIComponent(clientId)}?redirect_uri=${encodeURIComponent(redirect)}`,
+        cookie,
+      );
+
+    const claudeCode = await describe(
+      "https://claude.ai/oauth/claude-code-client-metadata",
+      "http://localhost:5555/callback",
+    );
+    expect(claudeCode.json()).toEqual({
+      name: "Claude Code",
+      redirectHost: "localhost:5555",
+      trust: "verified",
+    });
+    // Someone else's document can't borrow the name: it is shown without one.
+    const impostor = await describe("https://evil.example/meta.json", "https://evil.example/cb");
+    expect(impostor.json()).toEqual({
+      name: "An unnamed app",
+      redirectHost: "evil.example",
+      trust: "unverified",
+    });
+    const userContent = await describe(
+      "https://claude.ai/share/some-user-content",
+      "https://evil.example/cb",
+    );
+    expect(userContent.json()).toEqual({
+      name: "An unnamed app",
+      redirectHost: "evil.example",
+      trust: "unverified",
+    });
+    // A document listing a plain-http redirect makes the app unknown.
+    expect((await describe("https://bad.example/meta.json", "http://bad.example/cb")).statusCode).toBe(404);
+
+    // The whole flow works with a metadata client id.
+    const { verifier, challenge } = pkce();
+    const approved = await web("POST", "/api/v1/oauth/authorize", cookie, {
+      clientId: "https://claude.ai/oauth/claude-code-client-metadata",
+      redirectUri: "http://127.0.0.1:61000/callback",
+      codeChallenge: challenge,
+      codeChallengeMethod: "S256",
+      decision: "allow",
+    });
+    const back = new URL(approved.json().redirectTo);
+    expect(back.origin).toBe("http://127.0.0.1:61000");
+    const code = back.searchParams.get("code") as string;
+    const tokens = await form("/api/oauth/token", {
+      grant_type: "authorization_code",
+      code,
+      redirect_uri: "http://127.0.0.1:61000/callback",
+      client_id: "https://claude.ai/oauth/claude-code-client-metadata",
+      code_verifier: verifier,
+    });
+    expect(tokens.statusCode).toBe(200);
+    expect((await mcp(tokens.json().access_token, "tools/list")).statusCode).toBe(200);
+    const server = await app.inject({ method: "GET", url: "/api/.well-known/oauth-authorization-server" });
+    expect(server.json().client_id_metadata_document_supported).toBe(true);
   });
 
   it("refuses an approval without PKCE, or for a redirect the app did not register", async () => {

@@ -152,6 +152,8 @@ services:
     restart: unless-stopped
     environment:
       API_INTERNAL_URL: http://nomos-api:4000
+      # Shown on the privacy page for data requests. Empty: the page points to the project page instead.
+      CONTACT_EMAIL: ${CONTACT_EMAIL:-}
     ports:
       - "127.0.0.1:${NOMOS_WEB_PORT:-3100}:3000"
     depends_on:

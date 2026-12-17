@@ -4,6 +4,8 @@ import {
   Delete,
   Get,
   HttpCode,
+  HttpException,
+  HttpStatus,
   NotFoundException,
   Param,
   ParseUUIDPipe,
@@ -17,7 +19,9 @@ import {
 import { RouteConfig } from "@nestjs/platform-fastify";
 import { type FastifyReply } from "fastify";
 import { z } from "zod";
+import { Cache } from "../../common/cache.module.js";
 import { ZodValidationPipe } from "../../common/zod-validation.pipe.js";
+import { isMetadataUrl } from "./client-metadata.js";
 import { type AuthenticatedRequest, SessionGuard } from "../auth/session.guard.js";
 import {
   OAuthError,
@@ -97,10 +101,18 @@ const authorizeSchema = z.object({
 @Controller({ path: "oauth", version: "1" })
 @UseGuards(SessionGuard)
 export class OAuthAccountController {
-  constructor(private readonly oauth: OAuthService) {}
+  constructor(
+    private readonly oauth: OAuthService,
+    private readonly cache: Cache,
+  ) {}
 
   @Get("clients/:clientId")
-  async describe(@Param("clientId") clientId: string, @Query("redirect_uri") redirectUri = "") {
+  async describe(
+    @Req() request: AuthenticatedRequest,
+    @Param("clientId") clientId: string,
+    @Query("redirect_uri") redirectUri = "",
+  ) {
+    await this.capLookups(request.user.id, clientId);
     const client = await this.oauth.describe(clientId, redirectUri);
     if (!client) throw new NotFoundException("This app is unknown, or its address does not match");
     return client;
@@ -112,9 +124,20 @@ export class OAuthAccountController {
     @Body(new ZodValidationPipe(authorizeSchema)) body: z.infer<typeof authorizeSchema>,
     @Res() reply: FastifyReply,
   ): Promise<void> {
+    await this.capLookups(request.user.id, body.clientId);
     await answer(reply, () =>
       body.decision === "allow" ? this.oauth.approve(request.user.id, body) : this.oauth.deny(body),
     );
+  }
+
+  /** Looking up an app by its metadata URL can make Nomos fetch that URL: capped per user, on every route. */
+  private async capLookups(userId: string, clientId: string): Promise<void> {
+    if (isMetadataUrl(clientId) && (await this.cache.count(`cimd:${userId}`, 600)) > 30) {
+      throw new HttpException(
+        { statusCode: 429, message: "Too many app lookups. Wait a few minutes and try again." },
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
   }
 
   @Get("grants")
