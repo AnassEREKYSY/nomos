@@ -154,10 +154,11 @@ export class OAuthService {
         .trim()
         .slice(0, 80) || "An unnamed app";
     // Registration is open, so a name proves nothing. Names people trust can't be borrowed: never "Nomos", and
-    // "Claude" only for an app that really sends people back to Claude.
+    // "Claude" only for an app that sends people back to Claude or to this computer (Claude Code and Claude
+    // Desktop's local proxy sign in through a loopback address: the code never leaves the user's machine).
     const borrowsNomos = /nomos/i.test(name);
     const borrowsClaude =
-      /claude|anthropic/i.test(name) && !(uris as string[]).every((uri) => trustOf(uri) === "verified");
+      /claude|anthropic/i.test(name) && (uris as string[]).some((uri) => trustOf(uri) === "unverified");
     if (borrowsNomos || borrowsClaude) {
       throw new OAuthError("invalid_client_metadata", "This app name is reserved");
     }

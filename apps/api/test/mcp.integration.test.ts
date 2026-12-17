@@ -175,6 +175,7 @@ describe.skipIf(!ownerUrl)("MCP connection (integration)", () => {
     expect((await register(["https://evil.example/cb"], "Claude")).statusCode).toBe(400);
     expect((await register([REDIRECT], "Nomos sync")).statusCode).toBe(400);
     expect((await register([REDIRECT], "Claude")).statusCode).toBe(201);
+    expect((await register(["http://localhost:33418/callback"], "Claude Code")).statusCode).toBe(201);
     const { cookie } = await signUp();
     const redirect = "https://agent.example/cb";
     const other = (await register([redirect], "Helpful agent")).json().client_id as string;

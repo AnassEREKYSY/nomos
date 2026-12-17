@@ -251,7 +251,8 @@ Every request carries a bearer token and gets a fresh server bound to that token
   sign-in only ever returns to that page. Unknown apps or unregistered redirects get an error page, never a redirect.
   The page leads with where the app sends people back, not with the name it chose; apps that don't return to
   claude.ai, claude.com or this computer are labelled "Unverified app". Names with "Nomos" are refused, and
-  "Claude" or "Anthropic" only for apps that really return to Claude.
+  "Claude" or "Anthropic" only for apps that return to Claude or to this computer (Claude Code signs in through a
+  loopback address).
 - **Tokens:** access tokens live 1 hour, refresh tokens 30 days and rotate on use. Codes and refresh tokens are
   single use: a second use revokes the whole grant. Only SHA-256 hashes are stored.
 - **Ending a connection:** "Connected AI apps" on the profile page, the RFC 7009 revoke endpoint, or anything that
